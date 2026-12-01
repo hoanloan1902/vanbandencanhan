@@ -31,6 +31,7 @@ warnings.filterwarnings("ignore")
 
 HOST = "hscvkhcn.dienbien.gov.vn"
 URL_LOGIN = f"https://{HOST}/qlvb/index.nsf"
+URL_VB_DI = f"https://{HOST}/qlvb/vbdi.nsf/Default?OpenForm"
 USERNAME = "hoanph.skhcn"
 OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
@@ -42,15 +43,6 @@ TEST_OUTGOING_LIMIT = 5
 def chuan_hoa(text):
     text = unicodedata.normalize("NFC", text or "")
     return re.sub(r"\s+", " ", text).strip()
-
-
-def bo_dau_nhan(text):
-    text = chuan_hoa(text).casefold()
-    text = unicodedata.normalize("NFD", text)
-    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
-    text = text.replace("đ", "d")
-    text = re.sub(r"\s*/\s*", "/", text)
-    return text.rstrip(":").strip()
 
 
 def tao_trinh_duyet():
@@ -86,164 +78,65 @@ def dang_nhap(driver):
     print("-> Đăng nhập thành công vào hệ thống HSCV!")
 
 
-def mo_so_van_ban_di(driver):
-    """Mở sổ văn bản đi: thử bấm link/menu Văn bản đi trên giao diện hoặc mở vbdi.nsf."""
-    def thu_click_menu_vb_di(drv, depth=0):
-        if depth > 4:
-            return False
-        for el in drv.find_elements(By.XPATH, "//a | //span | //td | //li"):
-            try:
-                txt = chuan_hoa(el.text).casefold()
-                href = (el.get_attribute("href") or "").casefold()
-                if "logout" in href or "thoát" in txt:
-                    continue
-                if txt in {"văn bản đi", "sổ văn bản đi", "danh sách văn bản đi", "vb đi", "quản lý văn bản đi"} or "vbdi.nsf" in href:
-                    if el.is_displayed():
-                        drv.execute_script("arguments[0].click();", el)
-                        time.sleep(3)
-                        return True
-            except Exception:
-                continue
-        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
-            try:
-                drv.switch_to.frame(f)
-                if thu_click_menu_vb_di(drv, depth + 1):
-                    return True
-                drv.switch_to.parent_frame()
-            except Exception:
-                drv.switch_to.default_content()
-        return False
+def lay_5_van_ban_di_tu_bang(driver, limit=5):
+    """Mở sổ văn bản đi và liệt kê 5 văn bản đi đầu tiên từ bảng."""
+    driver.get(URL_VB_DI)
+    time.sleep(5)
 
-    driver.switch_to.default_content()
-    if thu_click_menu_vb_di(driver):
-        return
-
-    for url in [
-        f"https://{HOST}/qlvb/vbdi.nsf",
-        f"https://{HOST}/qlvb/vbdi.nsf/default?openform",
-    ]:
-        try:
-            driver.get(url)
-            time.sleep(4)
-            if "vbdi.nsf" in driver.current_url.casefold():
-                return
-        except Exception:
-            continue
-
-
-def thu_thap_link_van_ban_di(driver, limit=5):
-    """Chỉ lấy các bản ghi tài liệu văn bản đi thực sự (bỏ qua link menu/đăng xuất)."""
     docs = []
-    seen = set()
+    seen_keys = set()
 
-    skip_words = {"trang chủ", "danh mục", "thông tin tổng hợp", "thoát", "hướng dẫn", "tìm kiếm"}
-
-    def quet_khung(drv, depth=0):
+    def quet_bang(drv, depth=0):
         if depth > 4 or len(docs) >= limit:
             return
         try:
-            for link in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
+            for tr in drv.find_elements(By.TAG_NAME, "tr"):
                 if len(docs) >= limit:
                     break
-                href = link.get_attribute("href") or ""
-                parsed = urlparse(href)
-                path_low = parsed.path.casefold()
-                txt = chuan_hoa(link.text)
-                txt_low = txt.casefold()
+                cells = [chuan_hoa(c.text) for c in tr.find_elements(By.XPATH, "./td")]
+                # Lọc các dòng có Số/ký hiệu dạng 5423/BC-SKHCN hoặc 5342/SKHCN-VP
+                so_hieu = ""
+                ngay_tao = ""
+                trich_yeu = ""
+                for idx_c, val in enumerate(cells):
+                    if re.match(r"^\d{2}/\d{2}/\d{4}$", val) and not ngay_tao:
+                        ngay_tao = val
+                    if re.search(r"\d+/[A-Za-zÀ-ỹ0-9\-]+", val) and not so_hieu:
+                        m = re.search(r"(\d+/[A-Za-zÀ-ỹ0-9\-]+)", val)
+                        if m:
+                            so_hieu = m.group(1)
+                            if idx_c + 1 < len(cells):
+                                trich_yeu = cells[idx_c + 1]
 
-                if not txt or txt_low in skip_words or "logout" in href.casefold():
-                    continue
-                if "vbden.nsf" in path_low:
-                    continue
+                if so_hieu and len(trich_yeu) > 5:
+                    key = f"{so_hieu}|{ngay_tao}"
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
 
-                is_doc_link = (
-                    parsed.hostname == HOST
-                    and ".nsf" in path_low
-                    and ("opendocument" in path_low or "/0/" in path_low or "/str/" in path_low)
-                )
-                if is_doc_link:
-                    base_u = href.split("?")[0]
-                    if base_u not in seen:
-                        seen.add(base_u)
-                        row_txt = ""
-                        try:
-                            tr = link.find_element(By.XPATH, "./ancestor::tr[1]")
-                            row_txt = chuan_hoa(tr.text)
-                        except Exception:
-                            row_txt = txt
-                        docs.append({
-                            "url": href,
-                            "link_text": txt,
-                            "row_text": row_txt[:500]
-                        })
+                    detail_url = ""
+                    try:
+                        links = tr.find_elements(By.CSS_SELECTOR, "a[href]")
+                        for lk in links:
+                            href = lk.get_attribute("href") or ""
+                            if href and "javascript:" not in href.casefold():
+                                detail_url = href
+                                break
+                    except Exception:
+                        pass
+
+                    docs.append({
+                        "so_hieu_di": so_hieu,
+                        "ngay_ban_hanh": ngay_tao,
+                        "trich_yeu_di": trich_yeu,
+                        "url": detail_url,
+                    })
         except Exception:
             pass
 
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             if len(docs) >= limit:
                 break
-            try:
-                drv.switch_to.frame(f)
-                quet_khung(drv, depth + 1)
-                drv.switch_to.parent_frame()
-            except Exception:
-                drv.switch_to.default_content()
-
-    driver.switch_to.default_content()
-    quet_khung(driver)
-    return docs
-
-
-def lay_gia_tri_o(cell):
-    val_text = chuan_hoa(cell.text)
-    for ctrl in cell.find_elements(By.CSS_SELECTOR, "input, textarea, select"):
-        if not ctrl.is_displayed():
-            continue
-        ctype = (ctrl.get_attribute("type") or "").casefold()
-        if ctype in {"hidden", "password", "checkbox", "radio"}:
-            continue
-        v = chuan_hoa(ctrl.get_attribute("value"))
-        if v:
-            return v
-    return val_text
-
-
-def trich_xuat_chi_tiet_vb_di(driver, fallback_row=""):
-    so_ky_hieu = ""
-    ngay_ban_hanh = ""
-    trich_yeu = ""
-    body_dump = ""
-
-    def quet_bang(drv, depth=0):
-        nonlocal so_ky_hieu, ngay_ban_hanh, trich_yeu, body_dump
-        if depth > 4:
-            return
-        try:
-            bt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
-            if len(bt) > len(body_dump):
-                body_dump = bt[:2500]
-        except Exception:
-            pass
-
-        for row in drv.find_elements(By.TAG_NAME, "tr"):
-            cells = row.find_elements(By.XPATH, "./th | ./td")
-            if len(cells) < 2:
-                continue
-            for i in range(len(cells) - 1):
-                nhan = bo_dau_nhan(cells[i].text)
-                if not nhan or len(nhan) > 40:
-                    continue
-                gia_tri = lay_gia_tri_o(cells[i + 1])
-                if not gia_tri:
-                    continue
-                if nhan in {"so/ky hieu", "so ky hieu", "so hieu", "so van ban di"} and not so_ky_hieu:
-                    so_ky_hieu = gia_tri
-                elif nhan in {"ngay ban hanh", "ngay ky", "ngay van ban", "ngay phat hanh"} and not ngay_ban_hanh:
-                    ngay_ban_hanh = gia_tri
-                elif nhan in {"trich yeu", "trich yeu noi dung"} and not trich_yeu:
-                    trich_yeu = gia_tri
-
-        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             try:
                 drv.switch_to.frame(f)
                 quet_bang(drv, depth + 1)
@@ -253,25 +146,29 @@ def trich_xuat_chi_tiet_vb_di(driver, fallback_row=""):
 
     driver.switch_to.default_content()
     quet_bang(driver)
-
-    if not so_ky_hieu:
-        m_so = re.search(r"(\d+\s*/\s*[A-Za-zÀ-ỹ0-9\-]+)", f"{fallback_row} {body_dump}")
-        if m_so:
-            so_ky_hieu = m_so.group(1).replace(" ", "")
-
-    if not ngay_ban_hanh:
-        m_ngay = re.search(r"\b(\d{2}/\d{2}/\d{4})\b", f"{fallback_row} {body_dump}")
-        if m_ngay:
-            ngay_ban_hanh = m_ngay.group(1)
-
-    return {
-        "so_hieu_di": so_ky_hieu or "Không rõ số hiệu",
-        "ngay_ban_hanh": ngay_ban_hanh,
-        "trich_yeu_di": trich_yeu or fallback_row or body_dump[:300],
-    }
+    return docs
 
 
-def doc_pdf_vb_di(driver, detail_url):
+def lay_moc_thoi_gian_tu_ten_file(filename):
+    cac_moc = []
+    for m in re.finditer(r"(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})", filename):
+        try:
+            d, mo, y, h, mi, s = map(int, m.groups())
+            cac_moc.append(datetime(y, mo, d, h, mi, s))
+        except ValueError:
+            pass
+    return max(cac_moc) if cac_moc else datetime.min
+
+
+def doc_pdf_chi_tiet(driver, detail_url):
+    if not detail_url:
+        return ""
+    try:
+        driver.get(detail_url)
+        time.sleep(2)
+    except Exception:
+        return ""
+
     files = []
 
     def quet_pdf(drv, depth=0):
@@ -302,7 +199,9 @@ def doc_pdf_vb_di(driver, detail_url):
         return ""
 
     dongdau = [(u, f) for u, f in files if "dongdau" in f.casefold()]
-    pdf_url, fname = (dongdau or files)[0]
+    target_list = dongdau if dongdau else files
+    target_list.sort(key=lambda item: lay_moc_thoi_gian_tu_ten_file(item[1]), reverse=True)
+    pdf_url, fname = target_list[0]
     print(f"  -> Đọc file PDF: {fname}")
 
     with requests.Session() as session:
@@ -378,40 +277,32 @@ def main():
     try:
         driver = tao_trinh_duyet()
         dang_nhap(driver)
-        mo_so_van_ban_di(driver)
 
-        raw_vb_di = thu_thap_link_van_ban_di(driver, limit=TEST_OUTGOING_LIMIT)
+        raw_vb_di = lay_5_van_ban_di_tu_bang(driver, limit=TEST_OUTGOING_LIMIT)
         print(f"\n=== BƯỚC 1: LIỆT KÊ {len(raw_vb_di)} VĂN BẢN ĐI ===")
 
         outgoing_5 = []
         for idx, item in enumerate(raw_vb_di, start=1):
-            print(f"\n--- VB đi #{idx} ---")
-            driver.get(item["url"])
-            WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
-            time.sleep(1)
-
-            info = trich_xuat_chi_tiet_vb_di(driver, fallback_row=item.get("row_text", ""))
-            pdf_text = doc_pdf_vb_di(driver, item["url"])
-
+            pdf_text = doc_pdf_chi_tiet(driver, item.get("url", ""))
             m_sign = re.search(r"Giờ ký:\s*(\d{4})-(\d{2})-(\d{2})", pdf_text)
             ngay_ky_so = f"{m_sign.group(3)}/{m_sign.group(2)}/{m_sign.group(1)}" if m_sign else ""
-            ngay_chot = ngay_ky_so or info["ngay_ban_hanh"]
+            ngay_chot = ngay_ky_so or item["ngay_ban_hanh"]
 
             doc_obj = {
                 "stt": idx,
-                "so_hieu_di": info["so_hieu_di"],
+                "so_hieu_di": item["so_hieu_di"],
                 "ngay_ban_hanh": ngay_chot,
-                "trich_yeu_di": info["trich_yeu_di"],
+                "trich_yeu_di": item["trich_yeu_di"],
                 "pdf_text": pdf_text[:3500],
             }
             outgoing_5.append(doc_obj)
-            print(f"  [{idx}] Số hiệu: {doc_obj['so_hieu_di']} | Ngày: {doc_obj['ngay_ban_hanh']} | Trích yếu: {str(doc_obj['trich_yeu_di'])[:80]}")
+            print(f"  [{idx}] Số hiệu: {doc_obj['so_hieu_di']} | Ngày: {doc_obj['ngay_ban_hanh']} | Trích yếu: {doc_obj['trich_yeu_di'][:80]}")
 
         incoming_list = fetch_vb_den_from_sheet()
         print(f"\n=== BƯỚC 2: TÌM VB ĐẾN TƯƠNG ỨNG CHO 5 VB ĐI (ĐỐI CHIẾU VỚI {len(incoming_list)} VB ĐẾN) ===")
 
         if not outgoing_5:
-            print("[WARN] Chưa liệt kê được VB đi nào từ đường dẫn hiện tại.")
+            print("[WARN] Chưa liệt kê được VB đi nào từ bảng.")
             return 0
 
         results = tim_vb_den_cho_5_vb_di(outgoing_5, incoming_list)
