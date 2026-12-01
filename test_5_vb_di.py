@@ -37,9 +37,8 @@ OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
-TARGET_DT = "DT12246"
-TARGET_VB_DEN = "9972/UBND-PVHCC"
-ALLOW_WRITE_SHEET = False
+TARGET_DT = "DT12177"
+ALLOW_WRITE_SHEET = False  # Giữ False khi test để không tự động xóa/ghi đè sheet
 
 
 def chuan_hoa(text):
@@ -132,6 +131,53 @@ def tim_va_mo_phan_tu_chua_text(driver, target_text, timeout_sleep=5):
     driver.switch_to.default_content()
     quet(driver)
     return opened_url
+
+
+def tim_so_hieu_vb_den_tren_trang_hien_tai(driver):
+    """Tìm liên kết hoặc số ký hiệu văn bản đến (vd: 10747/UBND-PVHCC) trên chi tiết dự thảo."""
+    found_url = ""
+    found_so = ""
+    pattern_so = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹ0-9_.\-]+(?:/[A-Za-zÀ-ỹ0-9_.\-]+)?\b")
+
+    def quet(drv, depth=0):
+        nonlocal found_url, found_so
+        if depth > 8 or found_url:
+            return
+        try:
+            for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
+                href = a.get_attribute("href") or ""
+                txt = chuan_hoa(a.text)
+                if "vbden.nsf" in href.casefold() and href and "javascript:" not in href.casefold():
+                    found_url = urljoin(drv.current_url, href)
+                    found_so = txt
+                    return
+            body_txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
+            idx = body_txt.casefold().find("văn bản đến")
+            if idx != -1:
+                sub = body_txt[idx: idx + 250]
+                m = pattern_so.search(sub)
+                if m and not found_so:
+                    found_so = m.group(0)
+        except Exception:
+            pass
+
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            if found_url:
+                break
+            try:
+                drv.switch_to.frame(f)
+                quet(drv, depth + 1)
+                if not found_url:
+                    drv.switch_to.parent_frame()
+            except Exception:
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
+
+    driver.switch_to.default_content()
+    quet(driver)
+    return found_so, found_url
 
 
 def lay_moc_thoi_gian_tu_ten_file(filename):
@@ -242,23 +288,40 @@ def tim_va_doc_dongdau_moi_nhat(driver, referer_url):
         return chosen_name, "\n".join(all_pages_text)
 
 
-def trich_han_xu_ly_bang_ai(ma_dt, so_vb_den, ten_file_dongdau, pdf_text):
+def tong_hop_dong_thongke_kpi(ma_dt, so_vb_den, ten_file_dongdau, pdf_text):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Hãy đọc nội dung file ký số {ten_file_dongdau} của văn bản đến {so_vb_den} (liên kết với mã dự thảo {ma_dt}) để trích xuất các mốc hạn xử lý / thời hạn gửi báo cáo, rà soát, tham mưu.
+Từ hồ sơ dự thảo {ma_dt}, văn bản đến liên kết {so_vb_den or "(nếu thấy trong văn bản)"} và nội dung file ký số {ten_file_dongdau}:
+Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
+- STT: "1"
+- so_hieu_van_ban_den: số hiệu văn bản đến
+- ngay_nhan_viec: ngày đến / ngày nhận việc (dd/mm/yyyy)
+- trich_yeu_van_ban_den: trích yếu văn bản đến
+- han_xu_ly: mốc hạn xử lý quét được trong file (dd/mm/yyyy hoặc nêu rõ hạn; nếu không có hạn ghi "Không có hạn")
+- hinh_thuc_hoan_thanh: "Ban hành VB đi"
+- so_hieu_vb_di_tra_loi: số hiệu văn bản đi tương ứng nếu có (vd 5396/BC-SKHCN) hoặc để trống nếu chưa rõ
+- ngay_hoan_thanh: ngày ký số / hoàn thành (dd/mm/yyyy)
+- chenh_lech_ngay: số ngày chênh lệch so với hạn xử lý (số nguyên hoặc "")
+- danh_gia_kpi: "Đúng hạn" / "Sớm hạn" / "Quá hạn" / "Đang xử lý" / "Không có hạn"
+- ghi_chu_link_tep: ghi rõ căn cứ từ {ma_dt} và tên file {ten_file_dongdau}
 
 NỘI DUNG FILE DONGDAU:
 {pdf_text[:8000]}
 
 Trả về duy nhất JSON Object (không giải thích thêm):
 {{
-  "ma_dt": "{ma_dt}",
-  "so_hieu_den": "{so_vb_den}",
-  "ten_file_dongdau": "{ten_file_dongdau}",
-  "han_xu_ly_chinh": "dd/mm/yyyy hoặc nêu rõ mốc hạn chính",
-  "cac_moc_han_chi_tiet": ["Liệt kê từng mốc hạn và đối tượng/nội dung tương ứng"],
-  "ghi_chu": "Tóm tắt ngắn gọn căn cứ thời hạn trong file"
+  "STT": "1",
+  "so_hieu_van_ban_den": "",
+  "ngay_nhan_viec": "",
+  "trich_yeu_van_ban_den": "",
+  "han_xu_ly": "",
+  "hinh_thuc_hoan_thanh": "Ban hành VB đi",
+  "so_hieu_vb_di_tra_loi": "",
+  "ngay_hoan_thanh": "",
+  "chenh_lech_ngay": "",
+  "danh_gia_kpi": "",
+  "ghi_chu_link_tep": ""
 }}
 """
     res = client.models.generate_content(
@@ -283,8 +346,13 @@ def main():
         time.sleep(6)
         tim_va_mo_phan_tu_chua_text(driver, TARGET_DT, timeout_sleep=5)
 
-        print(f"\n=== BƯỚC 2: BẤM VÀO VĂN BẢN ĐẾN {TARGET_VB_DEN} ===")
-        vb_den_url = tim_va_mo_phan_tu_chua_text(driver, TARGET_VB_DEN, timeout_sleep=5)
+        print(f"\n=== BƯỚC 2: TÌM & MỞ VĂN BẢN ĐẾN LIÊN KẾT CỦA {TARGET_DT} ===")
+        so_vb_den, vb_den_url = tim_so_hieu_vb_den_tren_trang_hien_tai(driver)
+        if so_vb_den:
+            print(f"  -> Số hiệu VB đến liên kết: {so_vb_den}")
+            vb_den_url = tim_va_mo_phan_tu_chua_text(driver, so_vb_den, timeout_sleep=5) or vb_den_url
+        else:
+            print("  [WARN] Chưa tự bắt được số hiệu VB đến trực tiếp trên trang chi tiết dự thảo.")
 
         print(f"\n=== BƯỚC 3: TÌM FILE DONGDAU CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
         fname_dd, pdf_text = tim_va_doc_dongdau_moi_nhat(driver, vb_den_url)
@@ -293,8 +361,8 @@ def main():
             print("[WARN] Không trích xuất được nội dung chữ từ file dongdau.")
             return 0
 
-        ket_qua = trich_han_xu_ly_bang_ai(TARGET_DT, TARGET_VB_DEN, fname_dd, pdf_text)
-        print("\n=== KẾT QUẢ TRÍCH HẠN TỪ FILE DONGDAU ===")
+        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, so_vb_den, fname_dd, pdf_text)
+        print("\n=== KẾT QUẢ THEO FORM THONGKE_KPI (DỰ THẢO DT12177) ===")
         print(json.dumps(ket_qua, ensure_ascii=False, indent=2))
 
         if ALLOW_WRITE_SHEET and GOOGLE_WEB_APP_URL:
@@ -307,7 +375,7 @@ def main():
             print("\n=== PHẢN HỒI GOOGLE SHEETS ===")
             print(post_res.text)
         else:
-            print(f"\n[INFO] Đang giữ ALLOW_WRITE_SHEET={ALLOW_WRITE_SHEET} (không ghi/xóa sheet).")
+            print(f"\n[INFO] Đang giữ ALLOW_WRITE_SHEET={ALLOW_WRITE_SHEET} (không tự động xóa/ghi đè sheet).")
         return 0
     finally:
         if driver:
