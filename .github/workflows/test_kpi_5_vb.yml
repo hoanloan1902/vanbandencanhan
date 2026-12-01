@@ -13,20 +13,15 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install dependencies
         run: |
-          pip install requests beautifulsoup4 pypdf google-generativeai
+          pip install requests pypdf selenium google-genai
 
       - name: Run 5 outgoing docs KPI test
         env:
-          HSCV_USER: ${{ secrets.HSCV_USER }}
-          HSCV_USERNAME: ${{ secrets.HSCV_USERNAME }}
-          HSCV_PASS: ${{ secrets.HSCV_PASS }}
-          HSCV_PASSWORD: ${{ secrets.HSCV_PASSWORD }}
+          OFFICE_PASSWORD: ${{ secrets.OFFICE_PASSWORD }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_WEB_APP_URL: ${{ secrets.GOOGLE_WEB_APP_URL }}
-          WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
-          APPS_SCRIPT_WEBHOOK: ${{ secrets.APPS_SCRIPT_WEBHOOK }}
         run: python test_5_vb_di.py
