@@ -37,8 +37,8 @@ OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
-MAX_DT_CHECK = 10  # Số mã dự thảo (DT...) lấy từ danh sách đã ký duyệt để đi ngược
-ALLOW_WRITE_SHEET = False  # Giữ False khi kiểm tra log để tránh ghi đè ngoài ý muốn
+MAX_DT_CHECK = 10
+ALLOW_WRITE_SHEET = False
 
 
 def chuan_hoa(text):
@@ -86,7 +86,6 @@ def fetch_vb_den_from_sheet():
 
 
 def lay_danh_sach_ma_dt(driver, limit=10):
-    """Mở hosocv.nsf và thu thập các dòng có mã dự thảo DT... kèm link mở chi tiết."""
     driver.get(URL_HOSOCV)
     time.sleep(6)
 
@@ -95,7 +94,7 @@ def lay_danh_sach_ma_dt(driver, limit=10):
     dt_pattern = re.compile(r"\bDT\d+\b", re.IGNORECASE)
 
     def quet_khung(drv, depth=0):
-        if depth > 6 or len(dt_items) >= limit:
+        if depth > 7 or len(dt_items) >= limit:
             return
         try:
             for tr in drv.find_elements(By.TAG_NAME, "tr"):
@@ -155,11 +154,10 @@ def lay_moc_thoi_gian_tu_ten_file(filename):
 
 
 def doc_pdf_dongdau_gan_nhat(driver, referer_url):
-    """Tìm file PDF dongdau có thời gian mới nhất trên trang hiện tại và trích xuất nội dung."""
     files = []
 
     def quet_pdf(drv, depth=0):
-        if depth > 6:
+        if depth > 7:
             return
         for link in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
             href = link.get_attribute("href") or ""
@@ -219,7 +217,6 @@ def doc_pdf_dongdau_gan_nhat(driver, referer_url):
 
 
 def di_nguoc_tu_dt_den_vb_den_va_han(driver, dt_item):
-    """Từ mã DT -> mở chi tiết dự thảo lấy link VB đến -> mở VB đến -> đọc file dongdau mới nhất để quét hạn."""
     ma_dt = dt_item["ma_dt"]
     vb_den_url = ""
     so_hieu_den = ""
@@ -235,19 +232,18 @@ def di_nguoc_tu_dt_den_vb_den_va_han(driver, dt_item):
 
     def quet_link_vb_den(drv, depth=0):
         nonlocal vb_den_url, so_hieu_den
-        if depth > 6 or vb_den_url:
+        if depth > 7 or vb_den_url:
             return
         for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
             href = a.get_attribute("href") or ""
             txt = chuan_hoa(a.text)
             parsed = urlparse(href)
             path_low = parsed.path.casefold()
-            if "vbden.nsf" in path_low or re.search(r"\d{1,6}/[A-Za-zÀ-ỹ0-9_.\-]+", txt):
-                if "vbden.nsf" in path_low and href and "javascript:" not in href.casefold():
-                    vb_den_url = urljoin(drv.current_url, href)
-                    if "/" in txt:
-                        so_hieu_den = txt
-                    return
+            if "vbden.nsf" in path_low and href and "javascript:" not in href.casefold():
+                vb_den_url = urljoin(drv.current_url, href)
+                if "/" in txt:
+                    so_hieu_den = txt
+                return
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             if vb_den_url:
                 break
@@ -281,7 +277,7 @@ def di_nguoc_tu_dt_den_vb_den_va_han(driver, dt_item):
 
     def doc_trang_vb_den(drv, depth=0):
         nonlocal so_hieu_den, ngay_xl_xong, body_vb_den
-        if depth > 6:
+        if depth > 7:
             return
         try:
             txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
