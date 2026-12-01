@@ -37,10 +37,7 @@ OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
-# Mở rộng số lượng văn bản đi quét (có thể đổi thành 30, 50...)
-OUTGOING_LIMIT = 30
-# Số lượng văn bản đi tối đa gửi cho AI đối chiếu mỗi lượt để tránh quá dài
-AI_BATCH_SIZE = 25
+OUTGOING_LIMIT = 5  # 5 văn bản đi để tìm ngược lại xem thuộc văn bản đến nào
 
 
 def chuan_hoa(text):
@@ -88,7 +85,8 @@ def la_so_hieu_van_ban_di_hop_le(token):
     return bool(re.fullmatch(r"\d{1,6}/[A-Za-zÀ-ỹ][A-Za-zÀ-ỹ0-9_.\-]*(?:/[A-Za-zÀ-ỹ0-9_.\-]+)*", token))
 
 
-def lay_danh_sach_van_ban_di(driver, limit=30):
+def lay_5_van_ban_di(driver, limit=5):
+    """Mở sổ văn bản đi và liệt kê tối đa 5 văn bản đi (quét sâu mọi frame và dòng có số hiệu)."""
     driver.get(URL_VB_DI)
     time.sleep(6)
 
@@ -98,19 +96,20 @@ def lay_danh_sach_van_ban_di(driver, limit=30):
     date_pattern = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
 
     def quet_khung(drv, depth=0):
-        if depth > 5 or len(docs) >= limit:
+        if depth > 6 or len(docs) >= limit:
             return
         try:
-            trs = drv.find_elements(By.TAG_NAME, "tr")
-            for tr in trs:
+            # Tìm cả tr và các dòng có chứa số ký hiệu văn bản
+            rows = drv.find_elements(By.CSS_SELECTOR, "tr")
+            for el in rows:
                 if len(docs) >= limit:
                     break
-                row_txt = chuan_hoa(tr.text)
-                if not row_txt or len(row_txt) < 15:
+                txt = chuan_hoa(el.text)
+                if not txt or len(txt) < 12:
                     continue
 
                 so_hieu = ""
-                for m in token_regex.finditer(row_txt):
+                for m in token_regex.finditer(txt):
                     cand = m.group(0)
                     if la_so_hieu_van_ban_di_hop_le(cand):
                         so_hieu = cand
@@ -119,20 +118,20 @@ def lay_danh_sach_van_ban_di(driver, limit=30):
                 if not so_hieu:
                     continue
 
-                m_ngay = date_pattern.search(row_txt)
+                m_ngay = date_pattern.search(txt)
                 ngay_tao = m_ngay.group(0) if m_ngay else ""
                 key = f"{so_hieu}|{ngay_tao}"
                 if key in seen:
                     continue
                 seen.add(key)
 
-                pos = row_txt.find(so_hieu)
-                after_so = row_txt[pos + len(so_hieu):].strip(" -|:\t") if pos != -1 else row_txt
+                pos = txt.find(so_hieu)
+                after_so = txt[pos + len(so_hieu):].strip(" -|:\t") if pos != -1 else txt
                 trich_yeu = after_so[:300]
 
                 detail_url = ""
                 try:
-                    for lk in tr.find_elements(By.CSS_SELECTOR, "a[href]"):
+                    for lk in el.find_elements(By.CSS_SELECTOR, "a[href]"):
                         href = lk.get_attribute("href") or ""
                         if href and "javascript:" not in href.casefold() and not href.rstrip("/").endswith("#"):
                             detail_url = href
@@ -190,7 +189,7 @@ def doc_pdf_chi_tiet(driver, detail_url):
     files = []
 
     def quet_pdf(drv, depth=0):
-        if depth > 5:
+        if depth > 6:
             return
         for link in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
             href = link.get_attribute("href") or ""
@@ -255,17 +254,18 @@ def fetch_vb_den_from_sheet():
     return resp.json().get("data", [])
 
 
-def tim_vb_den_cho_ds_vb_di(outgoing_docs, incoming_list):
+def tim_nguoc_vb_den_cho_5_vb_di(outgoing_5, incoming_list):
+    """Từ 5 văn bản đi, tìm ngược lại xem mỗi văn bản đi trả lời/thực hiện cho văn bản đến nào."""
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là trợ lý hành chính tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Chiều xử lý đúng là:
-1. Lấy từng văn bản trong DANH SÁCH VĂN BẢN ĐI.
-2. Đối chiếu với TOÀN BỘ DANH SÁCH VĂN BẢN ĐẾN để xem văn bản đi nào thực sự trả lời / báo cáo / tham mưu / thực hiện trực tiếp cho văn bản đến nào.
-3. QUY TẮC CHẶT CHẼ: Chỉ đặt "matched": true khi có căn cứ rõ ràng và chắc chắn (như nhắc đúng số hiệu văn bản đến, ngày/nội dung công việc trực tiếp tương ứng). Nếu chỉ trùng chung chung một từ khóa thì PHẢI đặt "matched": false và để "so_hieu_den": "" (tuyệt đối không đoán mò).
+Nhiệm vụ của bạn là đi theo chiều TÌM NGƯỢC LẠI:
+- Xuất phát từ từng văn bản trong DANH SÁCH 5 VĂN BẢN ĐI.
+- Tìm xem văn bản đi đó là để trả lời / tham mưu / báo cáo / thực hiện cho VĂN BẢN ĐẾN nào trong DANH SÁCH VĂN BẢN ĐẾN.
+- CHỈ đặt "matched": true khi có căn cứ rõ ràng, chắc chắn (như nhắc đúng số hiệu VB đến, nội dung/nhiệm vụ tương ứng). Nếu chưa đủ căn cứ chắc chắn thì đặt "matched": false và để "so_hieu_den": "".
 
-DANH SÁCH VĂN BẢN ĐI:
-{json.dumps(outgoing_docs, ensure_ascii=False, indent=2)}
+DANH SÁCH 5 VĂN BẢN ĐI:
+{json.dumps(outgoing_5, ensure_ascii=False, indent=2)}
 
 DANH SÁCH VĂN BẢN ĐẾN:
 {json.dumps(incoming_list, ensure_ascii=False, indent=2)}
@@ -278,7 +278,7 @@ Trả về duy nhất JSON Array (không giải thích thêm):
     "matched": false,
     "so_hieu_den": "",
     "hinh_thuc_hoan_thanh": "Ban hành VB đi",
-    "ghi_chu": "Nêu rõ căn cứ khớp hoặc lý do chưa đủ căn cứ khớp"
+    "ghi_chu": "Nêu rõ VB đi này thuộc về VB đến nào hoặc lý do chưa xác định được"
   }}
 ]
 """
@@ -299,10 +299,10 @@ def main():
         driver = tao_trinh_duyet()
         dang_nhap(driver)
 
-        raw_vb_di = lay_danh_sach_van_ban_di(driver, limit=OUTGOING_LIMIT)
+        raw_vb_di = lay_5_van_ban_di(driver, limit=OUTGOING_LIMIT)
         print(f"\n=== BƯỚC 1: LIỆT KÊ {len(raw_vb_di)} VĂN BẢN ĐI ===")
 
-        outgoing_docs = []
+        outgoing_5 = []
         for idx, item in enumerate(raw_vb_di, start=1):
             pdf_text = doc_pdf_chi_tiet(driver, item.get("url", ""))
             m_sign = re.search(r"Giờ ký:\s*(\d{4})-(\d{2})-(\d{2})", pdf_text)
@@ -316,26 +316,21 @@ def main():
                 "trich_yeu_di": item["trich_yeu_di"],
                 "pdf_text": pdf_text[:2000],
             }
-            outgoing_docs.append(doc_obj)
-            print(f"  [{idx}] Số hiệu: {doc_obj['so_hieu_di']} | Ngày: {doc_obj['ngay_ban_hanh']} | Trích yếu: {doc_obj['trich_yeu_di'][:75]}")
+            outgoing_5.append(doc_obj)
+            print(f"  [{idx}] Số hiệu: {doc_obj['so_hieu_di']} | Ngày: {doc_obj['ngay_ban_hanh']} | Trích yếu: {doc_obj['trich_yeu_di'][:80]}")
 
         incoming_list = fetch_vb_den_from_sheet()
-        print(f"\n=== BƯỚC 2: ĐỐI CHIẾU {len(outgoing_docs)} VB ĐI VỚI {len(incoming_list)} VB ĐẾN ===")
+        print(f"\n=== BƯỚC 2: TÌM NGƯỢC LẠI VB ĐẾN CHO {len(outgoing_5)} VB ĐI (ĐỐI CHIẾU VỚI {len(incoming_list)} VB ĐẾN) ===")
 
-        if not outgoing_docs:
+        if not outgoing_5:
             print("[WARN] Không lấy được văn bản đi nào.")
             return 0
 
-        all_results = []
-        for start_i in range(0, len(outgoing_docs), AI_BATCH_SIZE):
-            batch = outgoing_docs[start_i:start_i + AI_BATCH_SIZE]
-            batch_res = tim_vb_den_cho_ds_vb_di(batch, incoming_list)
-            all_results.extend(batch_res)
+        results = tim_nguoc_vb_den_cho_5_vb_di(outgoing_5, incoming_list)
+        print("\n=== KẾT QUẢ TÌM NGƯỢC LẠI (5 VB ĐI -> VB ĐẾN) ===")
+        print(json.dumps(results, ensure_ascii=False, indent=2))
 
-        print("\n=== KẾT QUẢ ĐỐI CHIẾU ===")
-        print(json.dumps(all_results, ensure_ascii=False, indent=2))
-
-        matched_only = [r for r in all_results if r.get("matched") and r.get("so_hieu_den")]
+        matched_only = [r for r in results if r.get("matched") and r.get("so_hieu_den")]
         if matched_only:
             post_res = requests.post(
                 GOOGLE_WEB_APP_URL,
@@ -346,7 +341,7 @@ def main():
             print("\n=== PHẢN HỒI TỪ GOOGLE SHEETS ===")
             print(post_res.text)
         else:
-            print("\n[INFO] Không có văn bản đi nào đủ căn cứ khớp văn bản đến.")
+            print("\n[INFO] Chưa có văn bản đi nào tìm được văn bản đến tương ứng rõ ràng.")
         return 0
     finally:
         if driver:
