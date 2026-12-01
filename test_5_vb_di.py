@@ -79,7 +79,7 @@ def dang_nhap(driver):
     print("-> Đăng nhập thành công vào hệ thống HSCV!")
 
 
-def tim_va_mo_phan_tu_chua_text(driver, target_text, timeout_sleep=5):
+def mo_phan_tu_theo_text(driver, target_text, timeout_sleep=5):
     opened_url = ""
 
     def quet(drv, depth=0):
@@ -133,8 +133,69 @@ def tim_va_mo_phan_tu_chua_text(driver, target_text, timeout_sleep=5):
     return opened_url
 
 
+def tim_va_mo_vb_den_lien_ket(driver):
+    """Tìm số hiệu văn bản đến liên kết trên trang chi tiết dự thảo (bỏ qua các link tổng quan/menu)."""
+    so_den = ""
+    link_den = ""
+    pattern_so = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹĐđ0-9_.-]+(?:[&/-][A-Za-zÀ-ỹĐđ0-9_.-]+)*\b")
+
+    def quet(drv, depth=0):
+        nonlocal so_den, link_den
+        if depth > 8 or link_den:
+            return
+        try:
+            for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
+                href = a.get_attribute("href") or ""
+                txt = chuan_hoa(a.text)
+                h_low = href.casefold()
+                if "vbden.nsf" in h_low and ("opendocument" in h_low or "/str/" in h_low or "/0/" in h_low):
+                    link_den = urljoin(drv.current_url, href)
+                    m_so = pattern_so.search(txt)
+                    so_den = m_so.group(0) if m_so else txt
+                    return
+
+            body_txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
+            for m_lbl in re.finditer(r"Văn\s*bản\s*đến\s*:?\s*", body_txt, re.IGNORECASE):
+                sub = body_txt[m_lbl.end(): m_lbl.end() + 120]
+                m_so = pattern_so.search(sub)
+                if m_so:
+                    so_den = m_so.group(0).strip()
+                    return
+        except Exception:
+            pass
+
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            if link_den or so_den:
+                break
+            try:
+                drv.switch_to.frame(f)
+                quet(drv, depth + 1)
+                if not (link_den or so_den):
+                    drv.switch_to.parent_frame()
+            except Exception:
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
+
+    driver.switch_to.default_content()
+    quet(driver)
+
+    if link_den:
+        print(f"  -> Mở trực tiếp link VB đến [{so_den or 'chi tiết'}] -> {link_den}")
+        driver.get(link_den)
+        time.sleep(5)
+        return so_den, link_den
+
+    if so_den:
+        print(f"  -> Tìm thấy số hiệu VB đến liên kết: {so_den}")
+        opened = mo_phan_tu_theo_text(driver, so_den, timeout_sleep=5)
+        return so_den, opened
+
+    return "", ""
+
+
 def lay_moc_thoi_gian_tu_ten_file(filename):
-    """Trích mốc thời gian lớn nhất (sau cùng) từ tên file (hỗ trợ cả dd.mm.yyyy_HHhMMpSS và dd-mm-yyyy-HH-MM-SS)."""
     cac_moc = []
     for m in re.finditer(r"(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})", filename):
         try:
@@ -145,10 +206,15 @@ def lay_moc_thoi_gian_tu_ten_file(filename):
     return max(cac_moc) if cac_moc else datetime.min
 
 
+def la_tai_lieu_huong_dan_chung(name):
+    low = (name or "").casefold()
+    return any(k in low for k in ("huong dan", "huong_dan", "tai lieu", "tai_lieu", "bteadapter"))
+
+
 def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
-    """Tìm tất cả file PDF đính kèm (không bắt buộc tiền tố dongdau), chọn bản có thời gian sau cùng."""
+    """Chỉ lấy file PDF ký số/đính kèm của văn bản (bỏ qua file hướng dẫn/tài liệu chung), chọn bản mới nhất."""
     time.sleep(3)
-    pdf_files = []
+    candidates = []
     seen = set()
 
     def quet_pdf(drv, depth=0):
@@ -164,14 +230,14 @@ def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
 
                 if ".pdf" not in candidate_name.casefold() and ".pdf" not in decoded_href.casefold():
                     continue
-                if "/$file/" not in decoded_href.casefold() and ".pdf" not in candidate_name.casefold():
+                if la_tai_lieu_huong_dan_chung(candidate_name) or la_tai_lieu_huong_dan_chung(decoded_href):
                     continue
 
                 full_u = urljoin(drv.current_url, href) if href and "javascript:" not in href.casefold() else ""
                 key = f"{full_u}|{candidate_name}"
                 if key not in seen:
                     seen.add(key)
-                    pdf_files.append((full_u, candidate_name, a))
+                    candidates.append((full_u, candidate_name, a))
         except Exception as e:
             print(f"  [WARN] Lỗi quét PDF depth={depth}: {e}")
 
@@ -189,25 +255,24 @@ def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
     driver.switch_to.default_content()
     quet_pdf(driver)
 
-    if not pdf_files:
-        print("  [WARN] Không tìm thấy file PDF nào trên trang hiện tại.")
+    if not candidates:
+        print("  [WARN] Không tìm thấy file PDF văn bản ký số hợp lệ trên trang hiện tại.")
         return "", ""
 
-    # Ưu tiên file có mốc thời gian hoặc ký hiệu _signed; sắp xếp theo mốc thời gian mới nhất giảm dần
-    pdf_files.sort(
+    candidates.sort(
         key=lambda x: (
             lay_moc_thoi_gian_tu_ten_file(x[1]) != datetime.min,
             lay_moc_thoi_gian_tu_ten_file(x[1]),
-            "_signed" in x[1].casefold(),
+            "_signed" in x[1].casefold() or "dongdau" in x[1].casefold(),
         ),
         reverse=True,
     )
 
-    print(f"  -> Tìm thấy {len(pdf_files)} file PDF:")
-    for i, (_, fn, _) in enumerate(pdf_files, start=1):
+    print(f"  -> Tìm thấy {len(candidates)} file PDF văn bản:")
+    for i, (_, fn, _) in enumerate(candidates, start=1):
         print(f"     {i}. {fn} | Mốc thời gian: {lay_moc_thoi_gian_tu_ten_file(fn)}")
 
-    pdf_url, chosen_name, elem = pdf_files[0]
+    pdf_url, chosen_name, elem = candidates[0]
     print(f"  -> Chọn file PDF sau cùng: {chosen_name}")
 
     if not pdf_url:
@@ -249,11 +314,11 @@ def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
         return chosen_name, "\n".join(all_pages_text)
 
 
-def tong_hop_dong_thongke_kpi(ma_dt, ten_file_pdf, pdf_text):
+def tong_hop_dong_thongke_kpi(ma_dt, so_vb_den, ten_file_pdf, pdf_text):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Từ hồ sơ dự thảo {ma_dt} và nội dung tệp PDF ký số mới nhất {ten_file_pdf}:
+Từ hồ sơ dự thảo {ma_dt}, văn bản đến liên kết {so_vb_den or "(nếu có)"} và nội dung tệp PDF ký số mới nhất {ten_file_pdf}:
 Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
 - STT: "1"
 - so_hieu_van_ban_den: số hiệu văn bản đến
@@ -305,16 +370,22 @@ def main():
         print(f"\n=== BƯỚC 1: MỞ HỒ SƠ CÔNG VIỆC & BẤM VÀO MÃ DỰ THẢO {TARGET_DT} ===")
         driver.get(URL_HOSOCV)
         time.sleep(6)
-        dt_url = tim_va_mo_phan_tu_chua_text(driver, TARGET_DT, timeout_sleep=5)
+        mo_phan_tu_theo_text(driver, TARGET_DT, timeout_sleep=5)
 
-        print("\n=== BƯỚC 2 & 3: LẤY TỆP PDF CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
-        fname_pdf, pdf_text = tim_va_doc_pdf_ky_so_moi_nhat(driver, dt_url)
+        print(f"\n=== BƯỚC 2: TÌM & MỞ VĂN BẢN ĐẾN LIÊN KẾT CỦA {TARGET_DT} ===")
+        so_vb_den, vb_den_url = tim_va_mo_vb_den_lien_ket(driver)
+        if not so_vb_den and not vb_den_url:
+            print("  [WARN] Không tìm thấy văn bản đến liên kết của dự thảo; dừng để tránh bắt nhầm file hướng dẫn.")
+            return 0
+
+        print("\n=== BƯỚC 3: LẤY TỆP PDF CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
+        fname_pdf, pdf_text = tim_va_doc_pdf_ky_so_moi_nhat(driver, vb_den_url)
 
         if not pdf_text.strip():
             print("[WARN] Không trích xuất được nội dung chữ từ tệp PDF.")
             return 0
 
-        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, fname_pdf, pdf_text)
+        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, so_vb_den, fname_pdf, pdf_text)
         print("\n=== KẾT QUẢ THEO FORM THONGKE_KPI (DỰ THẢO DT12177) ===")
         print(json.dumps(ket_qua, ensure_ascii=False, indent=2))
 
@@ -337,3 +408,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+    
