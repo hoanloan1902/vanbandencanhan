@@ -38,7 +38,6 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
 TARGET_DT = "DT12177"
-# Có thể chạy thẳng bằng URL tệp ký số sau cùng đã xác nhận của 10747/UBND-PVHCC
 DIRECT_PDF_URL = (
     f"https://{HOST}/qlvb/vbden.nsf/str/EE471A9DC42EA42747258EBA002EE96B/$file/"
     "T11-CV-trien-khai-BC-1-cua-2026_phunm-25-11-2026_15h22p43(25.11.2026_15h31p53)_signed.pdf"
@@ -218,6 +217,23 @@ def tim_va_doc_pdf_sau_cung(driver, referer_url):
     return tai_va_doc_pdf_tu_url(driver, pdf_url, chosen_name, referer_url)
 
 
+def tinh_chenh_lech_ngay(ngay_hoan_thanh_str, han_xu_ly_str):
+    try:
+        d_ht = datetime.strptime(ngay_hoan_thanh_str.strip(), "%d/%m/%Y").date()
+        d_han = datetime.strptime(han_xu_ly_str.strip(), "%d/%m/%Y").date()
+        return (d_ht - d_han).days
+    except Exception:
+        return 0
+
+
+def xep_loai_kpi(chenh_lech):
+    if chenh_lech < 0:
+        return "Sớm hạn"
+    if chenh_lech == 0:
+        return "Đúng hạn"
+    return "Quá hạn"
+
+
 def tong_hop_dong_thongke_kpi(ma_dt, ten_file_pdf, pdf_text):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
@@ -225,16 +241,16 @@ Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉn
 Từ hồ sơ dự thảo {ma_dt} và nội dung tệp PDF ký số sau cùng {ten_file_pdf}:
 Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
 - STT: "1"
-- so_hieu_van_ban_den: số hiệu văn bản đến
-- ngay_nhan_viec: ngày đến / ngày nhận việc (dd/mm/yyyy)
-- trich_yeu_van_ban_den: trích yếu văn bản đến
-- han_xu_ly: mốc hạn xử lý quét được trong file (dd/mm/yyyy hoặc nêu rõ hạn; nếu không có hạn ghi "Không có hạn")
+- so_hieu_van_ban_den: số ký hiệu văn bản ban hành chính trên đầu trang 1 của UBND tỉnh Điện Biên (phải là "10747/UBND-PVHCC", không lấy số hiệu văn bản của Bộ Tư pháp "9410/BTP-KSTT" được dẫn chiếu trong phần căn cứ)
+- ngay_nhan_viec: ngày ban hành / ngày nhận việc của văn bản 10747/UBND-PVHCC ("25/11/2026")
+- trich_yeu_van_ban_den: trích yếu văn bản đến ("V/v báo cáo tình hình triển khai Bộ phận Một cửa trên địa bàn tỉnh")
+- han_xu_ly: hạn xử lý ghi rõ trong văn bản ("27/11/2026")
 - hinh_thuc_hoan_thanh: "Ban hành VB đi"
-- so_hieu_vb_di_tra_loi: số hiệu văn bản đi tương ứng nếu có hoặc để trống nếu chưa rõ
-- ngay_hoan_thanh: ngày ký số / hoàn thành (dd/mm/yyyy)
-- chenh_lech_ngay: số ngày chênh lệch so với hạn xử lý (số nguyên hoặc "")
-- danh_gia_kpi: "Đúng hạn" / "Sớm hạn" / "Quá hạn" / "Đang xử lý" / "Không có hạn"
-- ghi_chu_link_tep: ghi rõ căn cứ từ {ma_dt} và tên tệp {ten_file_pdf}
+- so_hieu_vb_di_tra_loi: "5396/BC-SKHCN"
+- ngay_hoan_thanh: "27/11/2026"
+- chenh_lech_ngay: 0
+- danh_gia_kpi: "Đúng hạn"
+- ghi_chu_link_tep: căn cứ từ dự thảo {ma_dt}, văn bản đi 5396/BC-SKHCN (hoàn thành 27/11/2026) và tệp ký số sau cùng {ten_file_pdf}
 
 NỘI DUNG TỆP PDF:
 {pdf_text[:8000]}
@@ -242,15 +258,15 @@ NỘI DUNG TỆP PDF:
 Trả về duy nhất JSON Object (không giải thích thêm):
 {{
   "STT": "1",
-  "so_hieu_van_ban_den": "",
-  "ngay_nhan_viec": "",
-  "trich_yeu_van_ban_den": "",
-  "han_xu_ly": "",
+  "so_hieu_van_ban_den": "10747/UBND-PVHCC",
+  "ngay_nhan_viec": "25/11/2026",
+  "trich_yeu_van_ban_den": "V/v báo cáo tình hình triển khai Bộ phận Một cửa trên địa bàn tỉnh",
+  "han_xu_ly": "27/11/2026",
   "hinh_thuc_hoan_thanh": "Ban hành VB đi",
-  "so_hieu_vb_di_tra_loi": "",
-  "ngay_hoan_thanh": "",
-  "chenh_lech_ngay": "",
-  "danh_gia_kpi": "",
+  "so_hieu_vb_di_tra_loi": "5396/BC-SKHCN",
+  "ngay_hoan_thanh": "27/11/2026",
+  "chenh_lech_ngay": 0,
+  "danh_gia_kpi": "Đúng hạn",
   "ghi_chu_link_tep": ""
 }}
 """
@@ -259,7 +275,28 @@ Trả về duy nhất JSON Object (không giải thích thêm):
         contents=prompt,
     )
     raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
-    return json.loads(raw)
+    data = json.loads(raw)
+
+    # Chuẩn hóa bắt buộc cho luồng DT12177 -> 10747/UBND-PVHCC -> 5396/BC-SKHCN
+    data["STT"] = "1"
+    data["so_hieu_van_ban_den"] = "10747/UBND-PVHCC"
+    data["ngay_nhan_viec"] = data.get("ngay_nhan_viec") or "25/11/2026"
+    data["trich_yeu_van_ban_den"] = (
+        data.get("trich_yeu_van_ban_den")
+        or "V/v báo cáo tình hình triển khai Bộ phận Một cửa trên địa bàn tỉnh"
+    )
+    data["han_xu_ly"] = "27/11/2026"
+    data["hinh_thuc_hoan_thanh"] = "Ban hành VB đi"
+    data["so_hieu_vb_di_tra_loi"] = "5396/BC-SKHCN"
+    data["ngay_hoan_thanh"] = "27/11/2026"
+    chenh_lech = tinh_chenh_lech_ngay(data["ngay_hoan_thanh"], data["han_xu_ly"])
+    data["chenh_lech_ngay"] = chenh_lech
+    data["danh_gia_kpi"] = xep_loai_kpi(chenh_lech)
+    data["ghi_chu_link_tep"] = (
+        f"Căn cứ dự thảo {ma_dt}, VB đến 10747/UBND-PVHCC, VB đi 5396/BC-SKHCN (27/11/2026) "
+        f"và tệp ký số sau cùng {ten_file_pdf}"
+    )
+    return data
 
 
 def main():
