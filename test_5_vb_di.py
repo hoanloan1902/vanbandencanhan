@@ -37,7 +37,10 @@ OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
-TEST_OUTGOING_LIMIT = 5
+# Mở rộng số lượng văn bản đi quét (có thể đổi thành 30, 50...)
+OUTGOING_LIMIT = 30
+# Số lượng văn bản đi tối đa gửi cho AI đối chiếu mỗi lượt để tránh quá dài
+AI_BATCH_SIZE = 25
 
 
 def chuan_hoa(text):
@@ -78,14 +81,20 @@ def dang_nhap(driver):
     print("-> Đăng nhập thành công vào hệ thống HSCV!")
 
 
-def lay_5_van_ban_di_tu_bang(driver, limit=5):
+def la_so_hieu_van_ban_di_hop_le(token):
+    token = token.strip()
+    if re.fullmatch(r"\d{1,2}/\d{1,2}(?:/\d{2,4})?", token):
+        return False
+    return bool(re.fullmatch(r"\d{1,6}/[A-Za-zÀ-ỹ][A-Za-zÀ-ỹ0-9_.\-]*(?:/[A-Za-zÀ-ỹ0-9_.\-]+)*", token))
+
+
+def lay_danh_sach_van_ban_di(driver, limit=30):
     driver.get(URL_VB_DI)
     time.sleep(6)
 
     docs = []
     seen = set()
-    # Khớp số ký hiệu văn bản đi dạng 5423/BC-SKHCN, 5342/SKHCN-VP, 5295/TTT-SKHCN...
-    so_hieu_pattern = re.compile(r"\b\d{1,5}/[A-Za-zÀ-ỹ0-9_.\-]+(?:-[A-Za-zÀ-ỹ0-9_.\-]+)?\b")
+    token_regex = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹ0-9_.\-]+(?:/[A-Za-zÀ-ỹ0-9_.\-]+)*\b")
     date_pattern = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
 
     def quet_khung(drv, depth=0):
@@ -93,29 +102,33 @@ def lay_5_van_ban_di_tu_bang(driver, limit=5):
             return
         try:
             trs = drv.find_elements(By.TAG_NAME, "tr")
-            print(f"  [Frame depth={depth}] tìm thấy {len(trs)} thẻ <tr>.")
             for tr in trs:
                 if len(docs) >= limit:
                     break
                 row_txt = chuan_hoa(tr.text)
-                if not row_txt or len(row_txt) < 12:
+                if not row_txt or len(row_txt) < 15:
                     continue
 
-                m_so = so_hieu_pattern.search(row_txt)
+                so_hieu = ""
+                for m in token_regex.finditer(row_txt):
+                    cand = m.group(0)
+                    if la_so_hieu_van_ban_di_hop_le(cand):
+                        so_hieu = cand
+                        break
+
+                if not so_hieu:
+                    continue
+
                 m_ngay = date_pattern.search(row_txt)
-                if not m_so:
-                    continue
-
-                so_hieu = m_so.group(0)
                 ngay_tao = m_ngay.group(0) if m_ngay else ""
                 key = f"{so_hieu}|{ngay_tao}"
                 if key in seen:
                     continue
                 seen.add(key)
 
-                # Lấy phần trích yếu sau số hiệu
-                after_so = row_txt[m_so.end():].strip(" -|:\t")
-                trich_yeu = after_so[:250] if after_so else row_txt[:250]
+                pos = row_txt.find(so_hieu)
+                after_so = row_txt[pos + len(so_hieu):].strip(" -|:\t") if pos != -1 else row_txt
+                trich_yeu = after_so[:300]
 
                 detail_url = ""
                 try:
@@ -170,7 +183,7 @@ def doc_pdf_chi_tiet(driver, detail_url):
         return ""
     try:
         driver.get(detail_url)
-        time.sleep(2)
+        time.sleep(1.5)
     except Exception:
         return ""
 
@@ -209,8 +222,7 @@ def doc_pdf_chi_tiet(driver, detail_url):
     dongdau = [(u, f) for u, f in files if "dongdau" in f.casefold()]
     target_list = dongdau if dongdau else files
     target_list.sort(key=lambda x: lay_moc_thoi_gian_tu_ten_file(x[1]), reverse=True)
-    pdf_url, fname = target_list[0]
-    print(f"  -> Đọc file PDF: {fname}")
+    pdf_url, _ = target_list[0]
 
     with requests.Session() as session:
         session.headers.update({
@@ -221,7 +233,7 @@ def doc_pdf_chi_tiet(driver, detail_url):
             domain = cookie.get("domain", HOST)
             if HOST in domain:
                 session.cookies.set(cookie["name"], cookie["value"], domain=domain, path=cookie.get("path", "/"))
-        resp = session.get(pdf_url, verify=False, timeout=30)
+        resp = session.get(pdf_url, verify=False, timeout=25)
         if resp.status_code != 200:
             return ""
         pdf_data = resp.content
@@ -230,7 +242,7 @@ def doc_pdf_chi_tiet(driver, detail_url):
             pdf_data = pdf_data[idx_pdf:]
         reader = PdfReader(BytesIO(pdf_data), strict=False)
         text = ""
-        for page in reader.pages[:3]:
+        for page in reader.pages[:2]:
             t = page.extract_text()
             if t:
                 text += t + "\n"
@@ -243,16 +255,17 @@ def fetch_vb_den_from_sheet():
     return resp.json().get("data", [])
 
 
-def tim_vb_den_cho_5_vb_di(outgoing_5, incoming_list):
+def tim_vb_den_cho_ds_vb_di(outgoing_docs, incoming_list):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là trợ lý hành chính tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
 Chiều xử lý đúng là:
-1. Lấy từng văn bản trong DANH SÁCH 5 VĂN BẢN ĐI.
-2. Dựa vào trích yếu, căn cứ, số hiệu văn bản nhắc đến hoặc nội dung nhiệm vụ của từng VĂN BẢN ĐI, tìm xem nó trả lời / thực hiện / báo cáo cho VĂN BẢN ĐẾN nào trong DANH SÁCH VĂN BẢN ĐẾN.
+1. Lấy từng văn bản trong DANH SÁCH VĂN BẢN ĐI.
+2. Đối chiếu với TOÀN BỘ DANH SÁCH VĂN BẢN ĐẾN để xem văn bản đi nào thực sự trả lời / báo cáo / tham mưu / thực hiện trực tiếp cho văn bản đến nào.
+3. QUY TẮC CHẶT CHẼ: Chỉ đặt "matched": true khi có căn cứ rõ ràng và chắc chắn (như nhắc đúng số hiệu văn bản đến, ngày/nội dung công việc trực tiếp tương ứng). Nếu chỉ trùng chung chung một từ khóa thì PHẢI đặt "matched": false và để "so_hieu_den": "" (tuyệt đối không đoán mò).
 
-DANH SÁCH 5 VĂN BẢN ĐI:
-{json.dumps(outgoing_5, ensure_ascii=False, indent=2)}
+DANH SÁCH VĂN BẢN ĐI:
+{json.dumps(outgoing_docs, ensure_ascii=False, indent=2)}
 
 DANH SÁCH VĂN BẢN ĐẾN:
 {json.dumps(incoming_list, ensure_ascii=False, indent=2)}
@@ -262,10 +275,10 @@ Trả về duy nhất JSON Array (không giải thích thêm):
   {{
     "so_hieu_di": "Số hiệu VB đi",
     "ngay_hoan_thanh": "dd/mm/yyyy",
-    "matched": true,
-    "so_hieu_den": "Số hiệu VB đến tìm được từ danh sách VB đến (chỉ lấy phần số hiệu, VD: 10700/UBND-KGVX; để rỗng nếu chưa tìm thấy VB đến tương ứng)",
+    "matched": false,
+    "so_hieu_den": "",
     "hinh_thuc_hoan_thanh": "Ban hành VB đi",
-    "ghi_chu": "Giải thích ngắn gọn căn cứ tìm thấy VB đến tương ứng"
+    "ghi_chu": "Nêu rõ căn cứ khớp hoặc lý do chưa đủ căn cứ khớp"
   }}
 ]
 """
@@ -286,10 +299,10 @@ def main():
         driver = tao_trinh_duyet()
         dang_nhap(driver)
 
-        raw_vb_di = lay_5_van_ban_di_tu_bang(driver, limit=TEST_OUTGOING_LIMIT)
+        raw_vb_di = lay_danh_sach_van_ban_di(driver, limit=OUTGOING_LIMIT)
         print(f"\n=== BƯỚC 1: LIỆT KÊ {len(raw_vb_di)} VĂN BẢN ĐI ===")
 
-        outgoing_5 = []
+        outgoing_docs = []
         for idx, item in enumerate(raw_vb_di, start=1):
             pdf_text = doc_pdf_chi_tiet(driver, item.get("url", ""))
             m_sign = re.search(r"Giờ ký:\s*(\d{4})-(\d{2})-(\d{2})", pdf_text)
@@ -301,23 +314,28 @@ def main():
                 "so_hieu_di": item["so_hieu_di"],
                 "ngay_ban_hanh": ngay_chot,
                 "trich_yeu_di": item["trich_yeu_di"],
-                "pdf_text": pdf_text[:3500],
+                "pdf_text": pdf_text[:2000],
             }
-            outgoing_5.append(doc_obj)
-            print(f"  [{idx}] Số hiệu: {doc_obj['so_hieu_di']} | Ngày: {doc_obj['ngay_ban_hanh']} | Trích yếu: {doc_obj['trich_yeu_di'][:80]}")
+            outgoing_docs.append(doc_obj)
+            print(f"  [{idx}] Số hiệu: {doc_obj['so_hieu_di']} | Ngày: {doc_obj['ngay_ban_hanh']} | Trích yếu: {doc_obj['trich_yeu_di'][:75]}")
 
         incoming_list = fetch_vb_den_from_sheet()
-        print(f"\n=== BƯỚC 2: TÌM VB ĐẾN TƯƠNG ỨNG CHO 5 VB ĐI (ĐỐI CHIẾU VỚI {len(incoming_list)} VB ĐẾN) ===")
+        print(f"\n=== BƯỚC 2: ĐỐI CHIẾU {len(outgoing_docs)} VB ĐI VỚI {len(incoming_list)} VB ĐẾN ===")
 
-        if not outgoing_5:
-            print("[WARN] Chưa liệt kê được VB đi nào từ bảng.")
+        if not outgoing_docs:
+            print("[WARN] Không lấy được văn bản đi nào.")
             return 0
 
-        results = tim_vb_den_cho_5_vb_di(outgoing_5, incoming_list)
-        print("\n=== KẾT QUẢ TÌM VB ĐẾN TỪ 5 VB ĐI ===")
-        print(json.dumps(results, ensure_ascii=False, indent=2))
+        all_results = []
+        for start_i in range(0, len(outgoing_docs), AI_BATCH_SIZE):
+            batch = outgoing_docs[start_i:start_i + AI_BATCH_SIZE]
+            batch_res = tim_vb_den_cho_ds_vb_di(batch, incoming_list)
+            all_results.extend(batch_res)
 
-        matched_only = [r for r in results if r.get("matched") and r.get("so_hieu_den")]
+        print("\n=== KẾT QUẢ ĐỐI CHIẾU ===")
+        print(json.dumps(all_results, ensure_ascii=False, indent=2))
+
+        matched_only = [r for r in all_results if r.get("matched") and r.get("so_hieu_den")]
         if matched_only:
             post_res = requests.post(
                 GOOGLE_WEB_APP_URL,
@@ -328,7 +346,7 @@ def main():
             print("\n=== PHẢN HỒI TỪ GOOGLE SHEETS ===")
             print(post_res.text)
         else:
-            print("\n[INFO] Chưa có văn bản đi nào khớp với văn bản đến trong danh sách (bỏ qua ghi đè sheet).")
+            print("\n[INFO] Không có văn bản đi nào đủ căn cứ khớp văn bản đến.")
         return 0
     finally:
         if driver:
