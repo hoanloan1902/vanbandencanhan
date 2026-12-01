@@ -8,7 +8,7 @@ import unicodedata
 import warnings
 from datetime import datetime
 from io import BytesIO
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urljoin
 
 import requests
 import urllib3
@@ -134,10 +134,10 @@ def mo_phan_tu_theo_text(driver, target_text, timeout_sleep=5):
 
 
 def tim_va_mo_vb_den_lien_ket(driver):
-    """Tìm số hiệu văn bản đến liên kết trên trang chi tiết dự thảo (bỏ qua các link tổng quan/menu)."""
+    """Tìm số ký hiệu văn bản đến có chữ cái (vd: 10747/UBND-PVHCC), tránh nhầm ngày dd/mm như 18/11."""
     so_den = ""
     link_den = ""
-    pattern_so = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹĐđ0-9_.-]+(?:[&/-][A-Za-zÀ-ỹĐđ0-9_.-]+)*\b")
+    pattern_so = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ0-9_.-]*(?:[&/-][A-Za-zÀ-ỹĐđ0-9_.-]+)*\b")
 
     def quet(drv, depth=0):
         nonlocal so_den, link_den
@@ -156,7 +156,7 @@ def tim_va_mo_vb_den_lien_ket(driver):
 
             body_txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
             for m_lbl in re.finditer(r"Văn\s*bản\s*đến\s*:?\s*", body_txt, re.IGNORECASE):
-                sub = body_txt[m_lbl.end(): m_lbl.end() + 120]
+                sub = body_txt[m_lbl.end(): m_lbl.end() + 140]
                 m_so = pattern_so.search(sub)
                 if m_so:
                     so_den = m_so.group(0).strip()
@@ -206,13 +206,25 @@ def lay_moc_thoi_gian_tu_ten_file(filename):
     return max(cac_moc) if cac_moc else datetime.min
 
 
-def la_tai_lieu_huong_dan_chung(name):
+def la_tai_lieu_khong_phai_van_ban(name):
     low = (name or "").casefold()
-    return any(k in low for k in ("huong dan", "huong_dan", "tai lieu", "tai_lieu", "bteadapter"))
+    return any(
+        k in low
+        for k in (
+            "huong dan",
+            "huong_dan",
+            "tai lieu",
+            "tai_lieu",
+            "bteadapter",
+            "chuyen vien",
+            "lanh dao",
+            "van thu",
+        )
+    )
 
 
 def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
-    """Chỉ lấy file PDF ký số/đính kèm của văn bản (bỏ qua file hướng dẫn/tài liệu chung), chọn bản mới nhất."""
+    """Chỉ chọn file PDF văn bản ký số/đính kèm (không bắt buộc tiền tố dongdau), ưu tiên mốc thời gian sau cùng."""
     time.sleep(3)
     candidates = []
     seen = set()
@@ -230,7 +242,7 @@ def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
 
                 if ".pdf" not in candidate_name.casefold() and ".pdf" not in decoded_href.casefold():
                     continue
-                if la_tai_lieu_huong_dan_chung(candidate_name) or la_tai_lieu_huong_dan_chung(decoded_href):
+                if la_tai_lieu_khong_phai_van_ban(candidate_name) or la_tai_lieu_khong_phai_van_ban(decoded_href):
                     continue
 
                 full_u = urljoin(drv.current_url, href) if href and "javascript:" not in href.casefold() else ""
@@ -256,7 +268,7 @@ def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
     quet_pdf(driver)
 
     if not candidates:
-        print("  [WARN] Không tìm thấy file PDF văn bản ký số hợp lệ trên trang hiện tại.")
+        print("  [WARN] Không tìm thấy file PDF văn bản hợp lệ trên trang hiện tại.")
         return "", ""
 
     candidates.sort(
@@ -375,7 +387,7 @@ def main():
         print(f"\n=== BƯỚC 2: TÌM & MỞ VĂN BẢN ĐẾN LIÊN KẾT CỦA {TARGET_DT} ===")
         so_vb_den, vb_den_url = tim_va_mo_vb_den_lien_ket(driver)
         if not so_vb_den and not vb_den_url:
-            print("  [WARN] Không tìm thấy văn bản đến liên kết của dự thảo; dừng để tránh bắt nhầm file hướng dẫn.")
+            print("  [WARN] Không tìm thấy văn bản đến liên kết của dự thảo; dừng để tránh bắt nhầm tài liệu.")
             return 0
 
         print("\n=== BƯỚC 3: LẤY TỆP PDF CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
@@ -408,4 +420,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-    
