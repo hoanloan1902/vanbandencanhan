@@ -39,6 +39,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
 TARGET_DT = "DT12177"
+# Nếu đã biết rõ link trang chi tiết VB đến hoặc link file PDF sau cùng, có thể điền trực tiếp để chạy thẳng không cần dò
+DIRECT_VBDEN_URL = ""
 ALLOW_WRITE_SHEET = False
 
 
@@ -88,7 +90,6 @@ def chuyen_sang_cua_so_moi_neu_co(driver, handles_truoc):
 
 
 def chi_chuot_va_mo_theo_text(driver, target_text, timeout_sleep=5):
-    """Chỉ con trỏ chuột (hover) vào phần tử chứa target_text, đọc link/href rồi mở."""
     ket_qua = {"opened": False, "url": "", "link_found": ""}
     handles_truoc = list(driver.window_handles)
 
@@ -105,22 +106,19 @@ def chi_chuot_va_mo_theo_text(driver, target_text, timeout_sleep=5):
                     drv.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
                     ActionChains(drv).move_to_element(el).pause(0.4).perform()
 
-                    # Tìm thẻ <a> bên trong hoặc bao quanh phần tử đang chỉ chuột
-                    a_tag = None
-                    if tag == "a":
-                        a_tag = el
-                    else:
-                        inner_a = el.find_elements(By.CSS_SELECTOR, "a[href]")
-                        if inner_a:
-                            a_tag = inner_a[0]
-                        else:
-                            parent_a = el.find_elements(By.XPATH, "./ancestor::a[@href][1]")
-                            if parent_a:
-                                a_tag = parent_a[0]
+                    a_tag = el if tag == "a" else (
+                        el.find_elements(By.CSS_SELECTOR, "a[href]")[0]
+                        if el.find_elements(By.CSS_SELECTOR, "a[href]")
+                        else (
+                            el.find_elements(By.XPATH, "./ancestor::a[@href][1]")[0]
+                            if el.find_elements(By.XPATH, "./ancestor::a[@href][1]")
+                            else None
+                        )
+                    )
 
                     href = (a_tag.get_attribute("href") or "").strip() if a_tag else (el.get_attribute("href") or "").strip()
                     onclick = (a_tag.get_attribute("onclick") or "").strip() if a_tag else (el.get_attribute("onclick") or "").strip()
-                    print(f"  -> Đã chỉ chuột vào <{tag}> ('{target_text}') ở depth={depth} | href='{href}' | onclick='{onclick}'")
+                    print(f"  -> Chỉ chuột <{tag}> ('{target_text}') depth={depth} | href='{href}' | onclick='{onclick}'")
 
                     if href and "javascript:" not in href.casefold():
                         full_u = urljoin(drv.current_url, href)
@@ -158,35 +156,35 @@ def chi_chuot_va_mo_theo_text(driver, target_text, timeout_sleep=5):
     return ket_qua
 
 
-def tim_so_hieu_vb_den_tren_chi_tiet_dt(driver):
-    """Tìm số ký hiệu văn bản đến liên kết (vd 10747/UBND-PVHCC) trên trang chi tiết dự thảo."""
-    so_den = ""
+def liet_ke_link_va_khung_hien_tai(driver):
+    """In ra URL, các frame/iframe và các link liên quan vbden/số hiệu văn bản để dễ đối chiếu đường đi."""
+    print(f"  -> URL hiện tại: {driver.current_url}")
     pattern_so = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ0-9_.-]*(?:[&/-][A-Za-zÀ-ỹĐđ0-9_.-]+)*\b")
+    links_tim_duoc = []
 
     def quet(drv, depth=0):
-        nonlocal so_den
-        if depth > 8 or so_den:
+        if depth > 8:
             return
         try:
+            f_src = drv.execute_script("return window.location.href;")
+            for a in drv.find_elements(By.CSS_SELECTOR, "a"):
+                txt = chuan_hoa(a.text)
+                href = (a.get_attribute("href") or "").strip()
+                onclick = (a.get_attribute("onclick") or "").strip()
+                if any(k in (txt + href + onclick).casefold() for k in ("vbden", "10747", "ubnd", "pvhcc", "lienket", "liên kết")):
+                    links_tim_duoc.append((depth, f_src, txt, href, onclick))
             body_txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
-            for m_lbl in re.finditer(r"Văn\s*bản\s*đến\s*:?\s*", body_txt, re.IGNORECASE):
-                sub = body_txt[m_lbl.end(): m_lbl.end() + 140]
-                m_so = pattern_so.search(sub)
-                if m_so:
-                    so_den = m_so.group(0).strip()
-                    print(f"  -> Thấy số hiệu VB đến ở depth={depth}: {so_den}")
-                    return
+            ds_so = sorted(set(pattern_so.findall(body_txt)))
+            if ds_so:
+                print(f"  -> [depth={depth} | {f_src}] Các mã dạng số/chữ thấy trên khung: {ds_so[:15]}")
         except Exception:
             pass
 
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
-            if so_den:
-                break
             try:
                 drv.switch_to.frame(f)
                 quet(drv, depth + 1)
-                if not so_den:
-                    drv.switch_to.parent_frame()
+                drv.switch_to.parent_frame()
             except Exception:
                 try:
                     drv.switch_to.default_content()
@@ -195,7 +193,11 @@ def tim_so_hieu_vb_den_tren_chi_tiet_dt(driver):
 
     driver.switch_to.default_content()
     quet(driver)
-    return so_den
+
+    for depth, f_src, txt, href, onclick in links_tim_duoc[:20]:
+        print(f"  -> [Link depth={depth}] text='{txt}' | href='{href}' | onclick='{onclick}' | frame={f_src}")
+
+    return links_tim_duoc
 
 
 def lay_moc_thoi_gian_tu_ten_file(filename):
@@ -227,7 +229,6 @@ def la_tai_lieu_khong_phai_van_ban(name):
 
 
 def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
-    """Tìm file PDF văn bản ký số/đính kèm (không bắt buộc dongdau), chọn bản có thời gian sau cùng."""
     time.sleep(3)
     candidates = []
     seen = set()
@@ -327,11 +328,11 @@ def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
         return chosen_name, "\n".join(all_pages_text)
 
 
-def tong_hop_dong_thongke_kpi(ma_dt, so_vb_den, ten_file_pdf, pdf_text):
+def tong_hop_dong_thongke_kpi(ma_dt, ten_file_pdf, pdf_text):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Từ hồ sơ dự thảo {ma_dt}, văn bản đến liên kết {so_vb_den or "(nếu có)"} và nội dung tệp PDF ký số mới nhất {ten_file_pdf}:
+Từ hồ sơ dự thảo {ma_dt} và nội dung tệp PDF ký số mới nhất {ten_file_pdf}:
 Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
 - STT: "1"
 - so_hieu_van_ban_den: số hiệu văn bản đến
@@ -380,29 +381,38 @@ def main():
         driver = tao_trinh_duyet()
         dang_nhap(driver)
 
-        print(f"\n=== BƯỚC 1: MỞ HỒ SƠ CÔNG VIỆC & CHỈ CHUỘT MỞ MÃ DỰ THẢO {TARGET_DT} ===")
-        driver.get(URL_HOSOCV)
-        time.sleep(6)
-        chi_chuot_va_mo_theo_text(driver, TARGET_DT, timeout_sleep=5)
-
-        print(f"\n=== BƯỚC 2: TÌM & CHỈ CHUỘT MỞ VĂN BẢN ĐẾN LIÊN KẾT CỦA {TARGET_DT} ===")
-        so_vb_den = tim_so_hieu_vb_den_tren_chi_tiet_dt(driver)
-        vb_den_url = ""
-        if so_vb_den:
-            kq_den = chi_chuot_va_mo_theo_text(driver, so_vb_den, timeout_sleep=5)
-            vb_den_url = kq_den.get("url", "") or kq_den.get("link_found", "")
+        if DIRECT_VBDEN_URL:
+            print(f"\n=== MỞ TRỰC TIẾP ĐƯỜNG LINK ĐÃ XÁC NHẬN: {DIRECT_VBDEN_URL} ===")
+            driver.get(DIRECT_VBDEN_URL)
+            time.sleep(5)
         else:
-            print("  [WARN] Không tìm thấy số hiệu VB đến liên kết trên trang chi tiết dự thảo.")
-            return 0
+            print(f"\n=== BƯỚC 1: MỞ HỒ SƠ CÔNG VIỆC & CHỈ CHUỘT MỞ MÃ DỰ THẢO {TARGET_DT} ===")
+            driver.get(URL_HOSOCV)
+            time.sleep(6)
+            chi_chuot_va_mo_theo_text(driver, TARGET_DT, timeout_sleep=5)
+
+            print(f"\n=== BƯỚC 2: LIỆT KÊ LINK & KHUNG HIỆN TẠI ĐỂ XÁC ĐỊNH ĐƯỜNG LINK VB ĐẾN ===")
+            links_tim_duoc = liet_ke_link_va_khung_hien_tai(driver)
+            opened_vbden = False
+            for _, _, _, href, onclick in links_tim_duoc:
+                if href and "javascript:" not in href.casefold() and ("opendocument" in href.casefold() or "/str/" in href.casefold() or "/0/" in href.casefold()):
+                    target_u = urljoin(driver.current_url, href)
+                    print(f"  -> Mở link chi tiết VB đến: {target_u}")
+                    driver.get(target_u)
+                    time.sleep(5)
+                    opened_vbden = True
+                    break
+            if not opened_vbden:
+                print("  [INFO] Hãy xem log link/mã ở trên để lấy đúng đường link khi chỉ chuột vào văn bản đến.")
+                return 0
 
         print("\n=== BƯỚC 3: LẤY TỆP PDF CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
-        fname_pdf, pdf_text = tim_va_doc_pdf_ky_so_moi_nhat(driver, vb_den_url)
-
+        fname_pdf, pdf_text = tim_va_doc_pdf_ky_so_moi_nhat(driver, driver.current_url)
         if not pdf_text.strip():
             print("[WARN] Không trích xuất được nội dung chữ từ tệp PDF.")
             return 0
 
-        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, so_vb_den, fname_pdf, pdf_text)
+        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, fname_pdf, pdf_text)
         print("\n=== KẾT QUẢ THEO FORM THONGKE_KPI (DỰ THẢO DT12177) ===")
         print(json.dumps(ket_qua, ensure_ascii=False, indent=2))
 
