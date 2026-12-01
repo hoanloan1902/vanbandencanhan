@@ -38,7 +38,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
 TARGET_DT = "DT12177"
-ALLOW_WRITE_SHEET = False  # Giữ False khi test để không tự động xóa/ghi đè sheet
+ALLOW_WRITE_SHEET = False
 
 
 def chuan_hoa(text):
@@ -133,54 +133,8 @@ def tim_va_mo_phan_tu_chua_text(driver, target_text, timeout_sleep=5):
     return opened_url
 
 
-def tim_so_hieu_vb_den_tren_trang_hien_tai(driver):
-    """Tìm liên kết hoặc số ký hiệu văn bản đến (vd: 10747/UBND-PVHCC) trên chi tiết dự thảo."""
-    found_url = ""
-    found_so = ""
-    pattern_so = re.compile(r"\b\d{1,6}/[A-Za-zÀ-ỹ0-9_.\-]+(?:/[A-Za-zÀ-ỹ0-9_.\-]+)?\b")
-
-    def quet(drv, depth=0):
-        nonlocal found_url, found_so
-        if depth > 8 or found_url:
-            return
-        try:
-            for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
-                href = a.get_attribute("href") or ""
-                txt = chuan_hoa(a.text)
-                if "vbden.nsf" in href.casefold() and href and "javascript:" not in href.casefold():
-                    found_url = urljoin(drv.current_url, href)
-                    found_so = txt
-                    return
-            body_txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
-            idx = body_txt.casefold().find("văn bản đến")
-            if idx != -1:
-                sub = body_txt[idx: idx + 250]
-                m = pattern_so.search(sub)
-                if m and not found_so:
-                    found_so = m.group(0)
-        except Exception:
-            pass
-
-        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
-            if found_url:
-                break
-            try:
-                drv.switch_to.frame(f)
-                quet(drv, depth + 1)
-                if not found_url:
-                    drv.switch_to.parent_frame()
-            except Exception:
-                try:
-                    drv.switch_to.default_content()
-                except Exception:
-                    pass
-
-    driver.switch_to.default_content()
-    quet(driver)
-    return found_so, found_url
-
-
 def lay_moc_thoi_gian_tu_ten_file(filename):
+    """Trích mốc thời gian lớn nhất (sau cùng) từ tên file (hỗ trợ cả dd.mm.yyyy_HHhMMpSS và dd-mm-yyyy-HH-MM-SS)."""
     cac_moc = []
     for m in re.finditer(r"(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})", filename):
         try:
@@ -191,10 +145,11 @@ def lay_moc_thoi_gian_tu_ten_file(filename):
     return max(cac_moc) if cac_moc else datetime.min
 
 
-def tim_va_doc_dongdau_moi_nhat(driver, referer_url):
+def tim_va_doc_pdf_ky_so_moi_nhat(driver, referer_url):
+    """Tìm tất cả file PDF đính kèm (không bắt buộc tiền tố dongdau), chọn bản có thời gian sau cùng."""
     time.sleep(3)
-    files = []
-    seen_urls = set()
+    pdf_files = []
+    seen = set()
 
     def quet_pdf(drv, depth=0):
         if depth > 8:
@@ -207,20 +162,16 @@ def tim_va_doc_dongdau_moi_nhat(driver, referer_url):
                 fname_from_href = decoded_href.split("?")[0].rsplit("/", 1)[-1]
                 candidate_name = fname_from_href if ".pdf" in fname_from_href.casefold() else txt
 
-                is_pdf_or_dongdau = (
-                    ".pdf" in decoded_href.casefold()
-                    or ".pdf" in txt.casefold()
-                    or "dongdau" in decoded_href.casefold()
-                    or "dongdau" in txt.casefold()
-                )
-                if not is_pdf_or_dongdau:
+                if ".pdf" not in candidate_name.casefold() and ".pdf" not in decoded_href.casefold():
+                    continue
+                if "/$file/" not in decoded_href.casefold() and ".pdf" not in candidate_name.casefold():
                     continue
 
                 full_u = urljoin(drv.current_url, href) if href and "javascript:" not in href.casefold() else ""
                 key = f"{full_u}|{candidate_name}"
-                if key not in seen_urls:
-                    seen_urls.add(key)
-                    files.append((full_u, candidate_name, a))
+                if key not in seen:
+                    seen.add(key)
+                    pdf_files.append((full_u, candidate_name, a))
         except Exception as e:
             print(f"  [WARN] Lỗi quét PDF depth={depth}: {e}")
 
@@ -238,16 +189,26 @@ def tim_va_doc_dongdau_moi_nhat(driver, referer_url):
     driver.switch_to.default_content()
     quet_pdf(driver)
 
-    if not files:
-        print("  [WARN] Không tìm thấy file PDF dongdau nào trên trang VB đến.")
+    if not pdf_files:
+        print("  [WARN] Không tìm thấy file PDF nào trên trang hiện tại.")
         return "", ""
 
-    dongdau_items = [x for x in files if "dongdau" in x[1].casefold() or "dongdau" in x[0].casefold()]
-    target_list = dongdau_items if dongdau_items else files
-    target_list.sort(key=lambda x: lay_moc_thoi_gian_tu_ten_file(x[1]), reverse=True)
+    # Ưu tiên file có mốc thời gian hoặc ký hiệu _signed; sắp xếp theo mốc thời gian mới nhất giảm dần
+    pdf_files.sort(
+        key=lambda x: (
+            lay_moc_thoi_gian_tu_ten_file(x[1]) != datetime.min,
+            lay_moc_thoi_gian_tu_ten_file(x[1]),
+            "_signed" in x[1].casefold(),
+        ),
+        reverse=True,
+    )
 
-    pdf_url, chosen_name, elem = target_list[0]
-    print(f"  -> Chọn file dongdau sau cùng: {chosen_name}")
+    print(f"  -> Tìm thấy {len(pdf_files)} file PDF:")
+    for i, (_, fn, _) in enumerate(pdf_files, start=1):
+        print(f"     {i}. {fn} | Mốc thời gian: {lay_moc_thoi_gian_tu_ten_file(fn)}")
+
+    pdf_url, chosen_name, elem = pdf_files[0]
+    print(f"  -> Chọn file PDF sau cùng: {chosen_name}")
 
     if not pdf_url:
         try:
@@ -288,11 +249,11 @@ def tim_va_doc_dongdau_moi_nhat(driver, referer_url):
         return chosen_name, "\n".join(all_pages_text)
 
 
-def tong_hop_dong_thongke_kpi(ma_dt, so_vb_den, ten_file_dongdau, pdf_text):
+def tong_hop_dong_thongke_kpi(ma_dt, ten_file_pdf, pdf_text):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Từ hồ sơ dự thảo {ma_dt}, văn bản đến liên kết {so_vb_den or "(nếu thấy trong văn bản)"} và nội dung file ký số {ten_file_dongdau}:
+Từ hồ sơ dự thảo {ma_dt} và nội dung tệp PDF ký số mới nhất {ten_file_pdf}:
 Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
 - STT: "1"
 - so_hieu_van_ban_den: số hiệu văn bản đến
@@ -300,13 +261,13 @@ Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
 - trich_yeu_van_ban_den: trích yếu văn bản đến
 - han_xu_ly: mốc hạn xử lý quét được trong file (dd/mm/yyyy hoặc nêu rõ hạn; nếu không có hạn ghi "Không có hạn")
 - hinh_thuc_hoan_thanh: "Ban hành VB đi"
-- so_hieu_vb_di_tra_loi: số hiệu văn bản đi tương ứng nếu có (vd 5396/BC-SKHCN) hoặc để trống nếu chưa rõ
+- so_hieu_vb_di_tra_loi: số hiệu văn bản đi tương ứng nếu có hoặc để trống nếu chưa rõ
 - ngay_hoan_thanh: ngày ký số / hoàn thành (dd/mm/yyyy)
 - chenh_lech_ngay: số ngày chênh lệch so với hạn xử lý (số nguyên hoặc "")
 - danh_gia_kpi: "Đúng hạn" / "Sớm hạn" / "Quá hạn" / "Đang xử lý" / "Không có hạn"
-- ghi_chu_link_tep: ghi rõ căn cứ từ {ma_dt} và tên file {ten_file_dongdau}
+- ghi_chu_link_tep: ghi rõ căn cứ từ {ma_dt} và tên tệp {ten_file_pdf}
 
-NỘI DUNG FILE DONGDAU:
+NỘI DUNG TỆP PDF:
 {pdf_text[:8000]}
 
 Trả về duy nhất JSON Object (không giải thích thêm):
@@ -341,27 +302,19 @@ def main():
         driver = tao_trinh_duyet()
         dang_nhap(driver)
 
-        print(f"\n=== BƯỚC 1: MỞ TRANG HỒ SƠ CÔNG VIỆC & BẤM VÀO MÃ DỰ THẢO {TARGET_DT} ===")
+        print(f"\n=== BƯỚC 1: MỞ HỒ SƠ CÔNG VIỆC & BẤM VÀO MÃ DỰ THẢO {TARGET_DT} ===")
         driver.get(URL_HOSOCV)
         time.sleep(6)
-        tim_va_mo_phan_tu_chua_text(driver, TARGET_DT, timeout_sleep=5)
+        dt_url = tim_va_mo_phan_tu_chua_text(driver, TARGET_DT, timeout_sleep=5)
 
-        print(f"\n=== BƯỚC 2: TÌM & MỞ VĂN BẢN ĐẾN LIÊN KẾT CỦA {TARGET_DT} ===")
-        so_vb_den, vb_den_url = tim_so_hieu_vb_den_tren_trang_hien_tai(driver)
-        if so_vb_den:
-            print(f"  -> Số hiệu VB đến liên kết: {so_vb_den}")
-            vb_den_url = tim_va_mo_phan_tu_chua_text(driver, so_vb_den, timeout_sleep=5) or vb_den_url
-        else:
-            print("  [WARN] Chưa tự bắt được số hiệu VB đến trực tiếp trên trang chi tiết dự thảo.")
-
-        print(f"\n=== BƯỚC 3: TÌM FILE DONGDAU CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
-        fname_dd, pdf_text = tim_va_doc_dongdau_moi_nhat(driver, vb_den_url)
+        print("\n=== BƯỚC 2 & 3: LẤY TỆP PDF CÓ THỜI GIAN KÝ SỐ SAU CÙNG & ĐỌC HẠN XỬ LÝ ===")
+        fname_pdf, pdf_text = tim_va_doc_pdf_ky_so_moi_nhat(driver, dt_url)
 
         if not pdf_text.strip():
-            print("[WARN] Không trích xuất được nội dung chữ từ file dongdau.")
+            print("[WARN] Không trích xuất được nội dung chữ từ tệp PDF.")
             return 0
 
-        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, so_vb_den, fname_dd, pdf_text)
+        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, fname_pdf, pdf_text)
         print("\n=== KẾT QUẢ THEO FORM THONGKE_KPI (DỰ THẢO DT12177) ===")
         print(json.dumps(ket_qua, ensure_ascii=False, indent=2))
 
@@ -375,7 +328,7 @@ def main():
             print("\n=== PHẢN HỒI GOOGLE SHEETS ===")
             print(post_res.text)
         else:
-            print(f"\n[INFO] Đang giữ ALLOW_WRITE_SHEET={ALLOW_WRITE_SHEET} (không tự động xóa/ghi đè sheet).")
+            print(f"\n[INFO] Đang giữ ALLOW_WRITE_SHEET={ALLOW_WRITE_SHEET} (không tự động ghi/xóa sheet).")
         return 0
     finally:
         if driver:
