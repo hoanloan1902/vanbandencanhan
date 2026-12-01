@@ -79,36 +79,45 @@ def dang_nhap(driver):
 
 
 def lay_5_van_ban_di_tu_bang(driver, limit=5):
-    """Mở sổ văn bản đi và liệt kê 5 văn bản đi đầu tiên từ bảng."""
+    """Mở sổ văn bản đi và liệt kê 5 văn bản đi đầu tiên từ bảng (hỗ trợ frame/iframe và click dòng)."""
     driver.get(URL_VB_DI)
-    time.sleep(5)
+    time.sleep(6)
 
     docs = []
     seen_keys = set()
+    so_hieu_regex = re.compile(r"\b\d+/[A-Za-zÀ-ỹ0-9_.\-]+(?:/[A-Za-zÀ-ỹ0-9_.\-]+)*\b")
 
-    def quet_bang(drv, depth=0):
-        if depth > 4 or len(docs) >= limit:
+    def quet_khung(drv, depth=0):
+        if depth > 5 or len(docs) >= limit:
             return
         try:
-            for tr in drv.find_elements(By.TAG_NAME, "tr"):
+            trs = drv.find_elements(By.TAG_NAME, "tr")
+            if trs:
+                print(f"  [Frame depth={depth}] tìm thấy {len(trs)} thẻ <tr>.")
+            for tr in trs:
                 if len(docs) >= limit:
                     break
-                cells = [chuan_hoa(c.text) for c in tr.find_elements(By.XPATH, "./td")]
-                # Lọc các dòng có Số/ký hiệu dạng 5423/BC-SKHCN hoặc 5342/SKHCN-VP
-                so_hieu = ""
+                raw_cells = tr.find_elements(By.XPATH, "./td")
+                if len(raw_cells) < 3:
+                    continue
+                cell_texts = [chuan_hoa(c.text) for c in raw_cells]
                 ngay_tao = ""
+                so_hieu = ""
                 trich_yeu = ""
-                for idx_c, val in enumerate(cells):
-                    if re.match(r"^\d{2}/\d{2}/\d{4}$", val) and not ngay_tao:
-                        ngay_tao = val
-                    if re.search(r"\d+/[A-Za-zÀ-ỹ0-9\-]+", val) and not so_hieu:
-                        m = re.search(r"(\d+/[A-Za-zÀ-ỹ0-9\-]+)", val)
-                        if m:
-                            so_hieu = m.group(1)
-                            if idx_c + 1 < len(cells):
-                                trich_yeu = cells[idx_c + 1]
 
-                if so_hieu and len(trich_yeu) > 5:
+                for idx_c, val in enumerate(cell_texts):
+                    if not ngay_tao and re.match(r"^\d{2}/\d{2}/\d{4}$", val):
+                        ngay_tao = val
+                    if not so_hieu and so_hieu_regex.search(val):
+                        m = so_hieu_regex.search(val)
+                        if m:
+                            so_hieu = m.group(0)
+                            # Trích yếu thường nằm ngay cột sau Số/ký hiệu hoặc cột dài nhất sau đó
+                            candidates_after = [t for t in cell_texts[idx_c + 1 :] if len(t) > 8]
+                            if candidates_after:
+                                trich_yeu = candidates_after[0]
+
+                if so_hieu and trich_yeu:
                     key = f"{so_hieu}|{ngay_tao}"
                     if key in seen_keys:
                         continue
@@ -116,10 +125,9 @@ def lay_5_van_ban_di_tu_bang(driver, limit=5):
 
                     detail_url = ""
                     try:
-                        links = tr.find_elements(By.CSS_SELECTOR, "a[href]")
-                        for lk in links:
+                        for lk in tr.find_elements(By.CSS_SELECTOR, "a[href]"):
                             href = lk.get_attribute("href") or ""
-                            if href and "javascript:" not in href.casefold():
+                            if href and "javascript:" not in href.casefold() and not href.rstrip("/").endswith("#"):
                                 detail_url = href
                                 break
                     except Exception:
@@ -130,22 +138,26 @@ def lay_5_van_ban_di_tu_bang(driver, limit=5):
                         "ngay_ban_hanh": ngay_tao,
                         "trich_yeu_di": trich_yeu,
                         "url": detail_url,
+                        "row_element": tr,
                     })
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"  [WARN] Lỗi quét khung depth={depth}: {e}")
 
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             if len(docs) >= limit:
                 break
             try:
                 drv.switch_to.frame(f)
-                quet_bang(drv, depth + 1)
+                quet_khung(drv, depth + 1)
                 drv.switch_to.parent_frame()
             except Exception:
-                drv.switch_to.default_content()
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
 
     driver.switch_to.default_content()
-    quet_bang(driver)
+    quet_khung(driver)
     return docs
 
 
@@ -160,19 +172,40 @@ def lay_moc_thoi_gian_tu_ten_file(filename):
     return max(cac_moc) if cac_moc else datetime.min
 
 
-def doc_pdf_chi_tiet(driver, detail_url):
-    if not detail_url:
-        return ""
-    try:
-        driver.get(detail_url)
-        time.sleep(2)
-    except Exception:
+def doc_pdf_chi_tiet(driver, item):
+    detail_url = item.get("url", "")
+    row_el = item.get("row_element")
+
+    opened = False
+    if detail_url:
+        try:
+            driver.get(detail_url)
+            time.sleep(2)
+            opened = True
+        except Exception:
+            opened = False
+
+    if not opened and row_el is not None:
+        try:
+            driver.execute_script("arguments[0].scrollIntoView(true);", row_el)
+            links_in_row = row_el.find_elements(By.TAG_NAME, "a")
+            if links_in_row:
+                driver.execute_script("arguments[0].click();", links_in_row[0])
+            else:
+                driver.execute_script("arguments[0].click();", row_el)
+            time.sleep(2)
+            opened = True
+        except Exception:
+            opened = False
+
+    if not opened:
         return ""
 
+    current_url = driver.current_url
     files = []
 
     def quet_pdf(drv, depth=0):
-        if depth > 4:
+        if depth > 5:
             return
         for link in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
             href = link.get_attribute("href") or ""
@@ -191,7 +224,10 @@ def doc_pdf_chi_tiet(driver, detail_url):
                 quet_pdf(drv, depth + 1)
                 drv.switch_to.parent_frame()
             except Exception:
-                drv.switch_to.default_content()
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
 
     driver.switch_to.default_content()
     quet_pdf(driver)
@@ -200,14 +236,14 @@ def doc_pdf_chi_tiet(driver, detail_url):
 
     dongdau = [(u, f) for u, f in files if "dongdau" in f.casefold()]
     target_list = dongdau if dongdau else files
-    target_list.sort(key=lambda item: lay_moc_thoi_gian_tu_ten_file(item[1]), reverse=True)
+    target_list.sort(key=lambda x: lay_moc_thoi_gian_tu_ten_file(x[1]), reverse=True)
     pdf_url, fname = target_list[0]
     print(f"  -> Đọc file PDF: {fname}")
 
     with requests.Session() as session:
         session.headers.update({
             "User-Agent": driver.execute_script("return navigator.userAgent"),
-            "Referer": detail_url,
+            "Referer": current_url or URL_VB_DI,
         })
         for cookie in driver.get_cookies():
             domain = cookie.get("domain", HOST)
@@ -283,7 +319,7 @@ def main():
 
         outgoing_5 = []
         for idx, item in enumerate(raw_vb_di, start=1):
-            pdf_text = doc_pdf_chi_tiet(driver, item.get("url", ""))
+            pdf_text = doc_pdf_chi_tiet(driver, item)
             m_sign = re.search(r"Giờ ký:\s*(\d{4})-(\d{2})-(\d{2})", pdf_text)
             ngay_ky_so = f"{m_sign.group(3)}/{m_sign.group(2)}/{m_sign.group(1)}" if m_sign else ""
             ngay_chot = ngay_ky_so or item["ngay_ban_hanh"]
