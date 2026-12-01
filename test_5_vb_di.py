@@ -6,11 +6,14 @@ import sys
 import time
 import unicodedata
 import warnings
-from urllib.parse import urljoin, urlparse
+from datetime import datetime
+from io import BytesIO
+from urllib.parse import unquote, urljoin, urlparse
 
 import requests
 import urllib3
 from google import genai
+from pypdf import PdfReader
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
@@ -28,13 +31,14 @@ warnings.filterwarnings("ignore")
 
 HOST = "hscvkhcn.dienbien.gov.vn"
 URL_LOGIN = f"https://{HOST}/qlvb/index.nsf"
-URL_VB_DEN_VIEW = f"https://{HOST}/qlvb/vbden.nsf/Default?OpenForm"
+URL_HOSOCV = f"https://{HOST}/qlvb/hosocv.nsf/Default?openframeset&rand=0,917219806210422"
 USERNAME = "hoanph.skhcn"
 OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
-MAX_VB_DEN_CHECK = 15  # Số văn bản đến kiểm tra mục Kết quả xử lý / Văn bản dự thảo
+MAX_DT_CHECK = 10  # Số mã dự thảo (DT...) lấy từ danh sách đã ký duyệt để đi ngược
+ALLOW_WRITE_SHEET = False  # Giữ False khi kiểm tra log để tránh ghi đè ngoài ý muốn
 
 
 def chuan_hoa(text):
@@ -81,47 +85,48 @@ def fetch_vb_den_from_sheet():
     return resp.json().get("data", [])
 
 
-def thu_thap_link_chi_tiet_vb_den(driver, max_items=15):
-    """Lấy danh sách link chi tiết văn bản đến trên hệ thống."""
-    driver.get(URL_VB_DEN_VIEW)
-    time.sleep(5)
+def lay_danh_sach_ma_dt(driver, limit=10):
+    """Mở hosocv.nsf và thu thập các dòng có mã dự thảo DT... kèm link mở chi tiết."""
+    driver.get(URL_HOSOCV)
+    time.sleep(6)
 
-    links_found = []
+    dt_items = []
     seen = set()
+    dt_pattern = re.compile(r"\bDT\d+\b", re.IGNORECASE)
 
     def quet_khung(drv, depth=0):
-        if depth > 5 or len(links_found) >= max_items:
+        if depth > 6 or len(dt_items) >= limit:
             return
         try:
-            for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
-                if len(links_found) >= max_items:
+            for tr in drv.find_elements(By.TAG_NAME, "tr"):
+                if len(dt_items) >= limit:
                     break
-                href = a.get_attribute("href") or ""
-                if not href or "javascript:" in href.casefold():
+                row_txt = chuan_hoa(tr.text)
+                m = dt_pattern.search(row_txt)
+                if not m:
                     continue
-                parsed = urlparse(href)
-                path_low = parsed.path.casefold()
-                if parsed.hostname == HOST and "vbden.nsf" in path_low and (
-                    "opendocument" in path_low or "/0/" in path_low or "/str/" in path_low
-                ):
-                    base_u = href.split("?")[0]
-                    if base_u not in seen:
-                        seen.add(base_u)
-                        row_txt = ""
-                        try:
-                            tr = a.find_element(By.XPATH, "./ancestor::tr[1]")
-                            row_txt = chuan_hoa(tr.text)
-                        except Exception:
-                            row_txt = chuan_hoa(a.text)
-                        links_found.append({
-                            "url": href,
-                            "row_text": row_txt[:400]
-                        })
+                ma_dt = m.group(0).upper()
+                if ma_dt in seen:
+                    continue
+
+                detail_url = ""
+                for a in tr.find_elements(By.CSS_SELECTOR, "a[href]"):
+                    href = a.get_attribute("href") or ""
+                    if href and "javascript:" not in href.casefold():
+                        detail_url = urljoin(drv.current_url, href)
+                        break
+
+                seen.add(ma_dt)
+                dt_items.append({
+                    "ma_dt": ma_dt,
+                    "row_text": row_txt[:350],
+                    "url": detail_url,
+                })
         except Exception:
             pass
 
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
-            if len(links_found) >= max_items:
+            if len(dt_items) >= limit:
                 break
             try:
                 drv.switch_to.frame(f)
@@ -135,54 +140,42 @@ def thu_thap_link_chi_tiet_vb_den(driver, max_items=15):
 
     driver.switch_to.default_content()
     quet_khung(driver)
-    return links_found
+    return dt_items[:limit]
 
 
-def doc_du_thao_va_vb_di_tu_chi_tiet_vb_den(driver, detail_url):
-    """Mở trang chi tiết VB đến, tìm liên kết 'Văn bản dự thảo: DT...' và mở tiếp để lấy số hiệu VB đi."""
-    try:
-        driver.get(detail_url)
-        time.sleep(2.5)
-    except Exception:
-        return {}
-
-    so_ky_hieu_den = ""
-    ngay_xl_xong = ""
-    du_thao_list = []
-    body_dump = ""
-
-    def quet_chi_tiet(drv, depth=0):
-        nonlocal so_ky_hieu_den, ngay_xl_xong, body_dump
-        if depth > 5:
-            return
+def lay_moc_thoi_gian_tu_ten_file(filename):
+    cac_moc = []
+    for m in re.finditer(r"(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})", filename):
         try:
-            txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
-            if len(txt) > len(body_dump):
-                body_dump = txt[:3500]
-
-            m_so = re.search(r"Số\s*/\s*ký\s*hiệu\s*:?\s*([^\s|]+(?:\s+[^\s|]+)?)", txt, re.IGNORECASE)
-            if m_so and not so_ky_hieu_den:
-                so_ky_hieu_den = m_so.group(1).strip()
-
-            m_ngay = re.search(r"Ngày\s+xử\s+lý\s+xong\s*:?\s*(\d{2}/\d{2}/\d{4})", txt, re.IGNORECASE)
-            if m_ngay and not ngay_xl_xong:
-                ngay_xl_xong = m_ngay.group(1).strip()
-
-            # Tìm link hoặc text có "Văn bản dự thảo" / "DT"
-            for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
-                a_txt = chuan_hoa(a.text)
-                href = a.get_attribute("href") or ""
-                if "dự thảo" in a_txt.casefold() or re.search(r"\bDT\d+\b", a_txt):
-                    full_u = urljoin(drv.current_url, href) if href else ""
-                    if not any(d["ma_du_thao"] == a_txt for d in du_thao_list):
-                        du_thao_list.append({"ma_du_thao": a_txt, "url": full_u})
-        except Exception:
+            d, mo, y, h, mi, s = map(int, m.groups())
+            cac_moc.append(datetime(y, mo, d, h, mi, s))
+        except ValueError:
             pass
+    return max(cac_moc) if cac_moc else datetime.min
+
+
+def doc_pdf_dongdau_gan_nhat(driver, referer_url):
+    """Tìm file PDF dongdau có thời gian mới nhất trên trang hiện tại và trích xuất nội dung."""
+    files = []
+
+    def quet_pdf(drv, depth=0):
+        if depth > 6:
+            return
+        for link in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
+            href = link.get_attribute("href") or ""
+            parsed = urlparse(href)
+            if parsed.scheme != "https" or parsed.hostname != HOST:
+                continue
+            path = unquote(parsed.path)
+            if "/$file/" in path.casefold() and path.casefold().endswith(".pdf"):
+                fname = path.rsplit("/", 1)[-1]
+                if not any(u == href for u, _ in files):
+                    files.append((href, fname))
 
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             try:
                 drv.switch_to.frame(f)
-                quet_chi_tiet(drv, depth + 1)
+                quet_pdf(drv, depth + 1)
                 drv.switch_to.parent_frame()
             except Exception:
                 try:
@@ -191,62 +184,155 @@ def doc_du_thao_va_vb_di_tu_chi_tiet_vb_den(driver, detail_url):
                     pass
 
     driver.switch_to.default_content()
-    quet_chi_tiet(driver)
+    quet_pdf(driver)
+    if not files:
+        return "", ""
 
-    # Nếu chưa bắt được link dự thảo qua thẻ <a>, tìm mã DT... trong text trang
-    if not du_thao_list:
-        for m_dt in re.finditer(r"(?:Văn\s+bản\s+dự\s+thảo\s*:?\s*)?\b(DT\d+)\b", body_dump, re.IGNORECASE):
-            ma = m_dt.group(1).upper()
-            if not any(d["ma_du_thao"] == ma for d in du_thao_list):
-                du_thao_list.append({"ma_du_thao": ma, "url": ""})
+    dongdau = [(u, f) for u, f in files if "dongdau" in f.casefold()]
+    target_list = dongdau if dongdau else files
+    target_list.sort(key=lambda x: lay_moc_thoi_gian_tu_ten_file(x[1]), reverse=True)
+    pdf_url, chosen_name = target_list[0]
 
-    # Mở từng liên kết dự thảo (nếu có URL) để xem số hiệu VB đi chính thức
-    chi_tiet_du_thao = []
-    for dt in du_thao_list:
-        so_hieu_di = ""
-        ngay_ban_hanh_di = ngay_xl_xong
-        if dt.get("url"):
-            try:
-                driver.get(dt["url"])
-                time.sleep(2)
-                driver.switch_to.default_content()
-                dt_body = chuan_hoa(driver.find_element(By.TAG_NAME, "body").text)
-                m_di = re.search(
-                    r"(?:Số\s*/\s*ký\s*hiệu\s*(?:văn\s*bản\s*đi)?|Số\s*văn\s*bản\s*đi)\s*:?\s*(\d{1,6}/[A-Za-zÀ-ỹ0-9_.\-]+)",
-                    dt_body,
-                    re.IGNORECASE,
-                )
-                if m_di:
-                    so_hieu_di = m_di.group(1).strip()
-                m_nbh = re.search(r"Ngày\s+(?:ban\s+hành|ký)\s*:?\s*(\d{2}/\d{2}/\d{4})", dt_body, re.IGNORECASE)
-                if m_nbh:
-                    ngay_ban_hanh_di = m_nbh.group(1).strip()
-            except Exception:
-                pass
-
-        chi_tiet_du_thao.append({
-            "ma_du_thao": dt["ma_du_thao"],
-            "so_hieu_di": so_hieu_di,
-            "ngay_ban_hanh_di": ngay_ban_hanh_di,
+    with requests.Session() as session:
+        session.headers.update({
+            "User-Agent": driver.execute_script("return navigator.userAgent"),
+            "Referer": referer_url,
         })
+        for cookie in driver.get_cookies():
+            domain = cookie.get("domain", HOST)
+            if HOST in domain:
+                session.cookies.set(cookie["name"], cookie["value"], domain=domain, path=cookie.get("path", "/"))
+        resp = session.get(pdf_url, verify=False, timeout=30)
+        if resp.status_code != 200:
+            return chosen_name, ""
+        pdf_data = resp.content
+        idx_pdf = pdf_data.find(b"%PDF-")
+        if idx_pdf > 0:
+            pdf_data = pdf_data[idx_pdf:]
+        reader = PdfReader(BytesIO(pdf_data), strict=False)
+        text = ""
+        for page in reader.pages:
+            t = page.extract_text()
+            if t:
+                text += t + "\n"
+        return chosen_name, text
 
+
+def di_nguoc_tu_dt_den_vb_den_va_han(driver, dt_item):
+    """Từ mã DT -> mở chi tiết dự thảo lấy link VB đến -> mở VB đến -> đọc file dongdau mới nhất để quét hạn."""
+    ma_dt = dt_item["ma_dt"]
+    vb_den_url = ""
+    so_hieu_den = ""
+    ngay_xl_xong = ""
+    body_vb_den = ""
+
+    if dt_item.get("url"):
+        try:
+            driver.get(dt_item["url"])
+            time.sleep(2.5)
+        except Exception:
+            pass
+
+    def quet_link_vb_den(drv, depth=0):
+        nonlocal vb_den_url, so_hieu_den
+        if depth > 6 or vb_den_url:
+            return
+        for a in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
+            href = a.get_attribute("href") or ""
+            txt = chuan_hoa(a.text)
+            parsed = urlparse(href)
+            path_low = parsed.path.casefold()
+            if "vbden.nsf" in path_low or re.search(r"\d{1,6}/[A-Za-zÀ-ỹ0-9_.\-]+", txt):
+                if "vbden.nsf" in path_low and href and "javascript:" not in href.casefold():
+                    vb_den_url = urljoin(drv.current_url, href)
+                    if "/" in txt:
+                        so_hieu_den = txt
+                    return
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            if vb_den_url:
+                break
+            try:
+                drv.switch_to.frame(f)
+                quet_link_vb_den(drv, depth + 1)
+                drv.switch_to.parent_frame()
+            except Exception:
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
+
+    driver.switch_to.default_content()
+    quet_link_vb_den(driver)
+
+    if not vb_den_url:
+        return {
+            "ma_dt": ma_dt,
+            "so_hieu_den": "",
+            "ngay_xl_xong": "",
+            "file_dongdau": "",
+            "pdf_snippet": "",
+        }
+
+    try:
+        driver.get(vb_den_url)
+        time.sleep(2.5)
+    except Exception:
+        pass
+
+    def doc_trang_vb_den(drv, depth=0):
+        nonlocal so_hieu_den, ngay_xl_xong, body_vb_den
+        if depth > 6:
+            return
+        try:
+            txt = chuan_hoa(drv.find_element(By.TAG_NAME, "body").text)
+            if len(txt) > len(body_vb_den):
+                body_vb_den = txt[:3000]
+            if not so_hieu_den:
+                m_so = re.search(r"Số\s*/\s*ký\s*hiệu\s*:?\s*([^\s|]+(?:\s+[^\s|]+)?)", txt, re.IGNORECASE)
+                if m_so:
+                    so_hieu_den = m_so.group(1).strip()
+            if not ngay_xl_xong:
+                m_ngay = re.search(r"Ngày\s+xử\s+lý\s+xong\s*:?\s*(\d{2}/\d{2}/\d{4})", txt, re.IGNORECASE)
+                if m_ngay:
+                    ngay_xl_xong = m_ngay.group(1).strip()
+        except Exception:
+            pass
+
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            try:
+                drv.switch_to.frame(f)
+                doc_trang_vb_den(drv, depth + 1)
+                drv.switch_to.parent_frame()
+            except Exception:
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
+
+    driver.switch_to.default_content()
+    doc_trang_vb_den(driver)
+
+    fname_dd, pdf_text = doc_pdf_dongdau_gan_nhat(driver, vb_den_url)
     return {
-        "so_ky_hieu_den": so_ky_hieu_den,
+        "ma_dt": ma_dt,
+        "so_hieu_den": so_hieu_den,
         "ngay_xl_xong": ngay_xl_xong,
-        "du_thao": chi_tiet_du_thao,
-        "snippet": body_dump[:1500],
+        "file_dongdau": fname_dd,
+        "vb_den_snippet": body_vb_den[:1200],
+        "pdf_snippet": chuan_hoa(pdf_text)[:2500],
     }
 
 
-def chuan_hoa_ket_qua_voi_ai(extracted_items, incoming_sheet_list):
+def tong_hop_voi_ai(trace_items, incoming_sheet_list):
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Dưới đây là thông tin bóc từ mục "Kết quả xử lý / Văn bản dự thảo" của các văn bản đến trên hệ thống và danh sách văn bản đến trên sheet.
-Chỉ đánh dấu "matched": true khi thực sự có mã văn bản dự thảo (như DT12092...) hoặc số hiệu văn bản đi tương ứng rõ ràng với văn bản đến. Nếu chưa có dự thảo/văn bản đi thì đặt "matched": false và "so_hieu_den": "".
+Từ dữ liệu đi ngược từ mã dự thảo (DT...) sang văn bản đến và nội dung file PDF ký số (dongdau) mới nhất:
+1. Xác định số hiệu văn bản đến, ngày hoàn thành/ký số, và mốc hạn xử lý quét được trong văn bản đến / file PDF dongdau.
+2. Đối chiếu với DANH SÁCH VĂN BẢN ĐẾN TRÊN SHEET. Chỉ đặt "matched": true khi có số hiệu văn bản đến hoặc căn cứ khớp rõ ràng; nếu không đủ căn cứ thì đặt "matched": false và "so_hieu_den": "".
 
-DỮ LIỆU BÓC TỪ CHI TIẾT VĂN BẢN ĐẾN:
-{json.dumps(extracted_items, ensure_ascii=False, indent=2)}
+DỮ LIỆU ĐI NGƯỢC TỪ MÃ DT:
+{json.dumps(trace_items, ensure_ascii=False, indent=2)}
 
 DANH SÁCH VĂN BẢN ĐẾN TRÊN SHEET:
 {json.dumps(incoming_sheet_list, ensure_ascii=False, indent=2)}
@@ -254,12 +340,14 @@ DANH SÁCH VĂN BẢN ĐẾN TRÊN SHEET:
 Trả về duy nhất JSON Array (không giải thích thêm):
 [
   {{
-    "so_hieu_di": "Số hiệu VB đi hoặc mã dự thảo DT...",
+    "ma_dt": "DT...",
+    "so_hieu_di": "",
     "ngay_hoan_thanh": "dd/mm/yyyy",
+    "han_xu_ly_quet_duoc": "dd/mm/yyyy hoặc Không có hạn",
     "matched": false,
     "so_hieu_den": "",
     "hinh_thuc_hoan_thanh": "Ban hành VB đi",
-    "ghi_chu": "Ghi rõ mã dự thảo / số hiệu VB đi lấy được"
+    "ghi_chu": "Ghi rõ VB đến, hạn xử lý quét từ file dongdau và căn cứ đối chiếu"
   }}
 ]
 """
@@ -283,31 +371,28 @@ def main():
         driver = tao_trinh_duyet()
         dang_nhap(driver)
 
-        detail_links = thu_thap_link_chi_tiet_vb_den(driver, max_items=MAX_VB_DEN_CHECK)
-        print(f"[INFO] Tìm thấy {len(detail_links)} link chi tiết văn bản đến để kiểm tra dự thảo.")
+        dt_list = lay_danh_sach_ma_dt(driver, limit=MAX_DT_CHECK)
+        print(f"[INFO] Lấy được {len(dt_list)} mã dự thảo từ hosocv.nsf.")
 
-        extracted = []
-        for idx, item in enumerate(detail_links, start=1):
-            info = doc_du_thao_va_vb_di_tu_chi_tiet_vb_den(driver, item["url"])
-            if info:
-                info["row_text"] = item["row_text"]
-                extracted.append(info)
-                print(
-                    f"  [{idx}] VB đến: {info.get('so_ky_hieu_den') or '?'} | "
-                    f"Dự thảo: {[d['ma_du_thao'] for d in info.get('du_thao', [])]} | "
-                    f"VB đi: {[d['so_hieu_di'] for d in info.get('du_thao', []) if d.get('so_hieu_di')]}"
-                )
+        traces = []
+        for idx, item in enumerate(dt_list, start=1):
+            tr = di_nguoc_tu_dt_den_vb_den_va_han(driver, item)
+            traces.append(tr)
+            print(
+                f"  [{idx}] {tr['ma_dt']} -> VB đến: {tr.get('so_hieu_den') or '?'} | "
+                f"File dongdau: {tr.get('file_dongdau') or '-'}"
+            )
 
-        if not extracted:
-            print("[INFO] Không có dữ liệu chi tiết văn bản đến nào được trích xuất.")
+        if not traces:
+            print("[INFO] Không có dữ liệu mã DT nào để đối chiếu.")
             return 0
 
-        results = chuan_hoa_ket_qua_voi_ai(extracted, incoming_sheet_list)
-        print("\n=== KẾT QUẢ RÁP DỰ THẢO / VB ĐI CHO VB ĐẾN ===")
+        results = tong_hop_voi_ai(traces, incoming_sheet_list)
+        print("\n=== KẾT QUẢ ĐI NGƯỢC (DT -> VB ĐẾN -> HẠN TỪ FILE DONGDAU) ===")
         print(json.dumps(results, ensure_ascii=False, indent=2))
 
         matched_only = [r for r in results if r.get("matched") and r.get("so_hieu_den")]
-        if matched_only:
+        if ALLOW_WRITE_SHEET and matched_only:
             post_res = requests.post(
                 GOOGLE_WEB_APP_URL,
                 json={"action": "sync_kpi_test", "results": matched_only},
@@ -317,7 +402,7 @@ def main():
             print("\n=== PHẢN HỒI TỪ GOOGLE SHEETS ===")
             print(post_res.text)
         else:
-            print("\n[INFO] Chưa có bản ghi nào có mã dự thảo/VB đi khớp rõ ràng để cập nhật.")
+            print(f"\n[INFO] Đang khóa ghi sheet (ALLOW_WRITE_SHEET={ALLOW_WRITE_SHEET}). Số dòng khớp: {len(matched_only)}.")
         return 0
     finally:
         if driver:
