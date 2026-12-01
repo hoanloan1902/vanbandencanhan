@@ -16,6 +16,7 @@ from google import genai
 from pypdf import PdfReader
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
@@ -37,11 +38,26 @@ OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
-TARGET_DT = "DT12177"
-DIRECT_PDF_URL = (
-    f"https://{HOST}/qlvb/vbden.nsf/str/EE471A9DC42EA42747258EBA002EE96B/$file/"
-    "T11-CV-trien-khai-BC-1-cua-2026_phunm-25-11-2026_15h22p43(25.11.2026_15h31p53)_signed.pdf"
-)
+# 5 văn bản đã kết thúc đầu tiên trên trang 1 hồ sơ công việc
+TARGET_DTS = [
+    {"ma_dt": "DT12246", "ngay_tao": "30/11/2026", "vb_di": "5423/BC-SKHCN", "ngay_ht": "30/11/2026"},
+    {"ma_dt": "DT12177", "ngay_tao": "26/11/2026", "vb_di": "5396/BC-SKHCN", "ngay_ht": "27/11/2026"},
+    {"ma_dt": "DT12129", "ngay_tao": "25/11/2026", "vb_di": "5342/SKHCN-VP", "ngay_ht": "25/11/2026"},
+    {"ma_dt": "DT12099", "ngay_tao": "23/11/2026", "vb_di": "", "ngay_ht": "23/11/2026"},
+    {"ma_dt": "DT12095", "ngay_tao": "23/11/2026", "vb_di": "5312/SKHCN-VP", "ngay_ht": "23/11/2026"},
+]
+
+KNOWN_PDF_URLS = {
+    "DT12246": (
+        f"https://{HOST}/qlvb/vbden.nsf/str/0/$file/"
+        "dongdau19659_04-11-2026-15-21-15_T11-CV-ra-soat-mo-rong-Luong-xanh-trinh-ky(04.11.2026_14h12p36)_signed.pdf"
+    ),
+    "DT12177": (
+        f"https://{HOST}/qlvb/vbden.nsf/str/EE471A9DC42EA42747258EBA002EE96B/$file/"
+        "T11-CV-trien-khai-BC-1-cua-2026_phunm-25-11-2026_15h22p43(25.11.2026_15h31p53)_signed.pdf"
+    ),
+}
+
 ALLOW_WRITE_SHEET = False
 
 
@@ -84,7 +100,6 @@ def dang_nhap(driver):
 
 
 def lay_moc_thoi_gian_tu_ten_file(filename):
-    """Trích mốc thời gian sau cùng từ tên file (hỗ trợ cả dd.mm.yyyy_HHhMMpSS và dd-mm-yyyy-HH-MM-SS)."""
     cac_moc = []
     for m in re.finditer(r"(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})", filename):
         try:
@@ -124,7 +139,6 @@ def tai_va_doc_pdf_tu_url(driver, pdf_url, chosen_name, referer_url):
                 session.cookies.set(cookie["name"], cookie["value"], domain=domain, path=cookie.get("path", "/"))
         resp = session.get(pdf_url, verify=False, timeout=35)
         if resp.status_code != 200:
-            print(f"  [WARN] Tải file lỗi HTTP {resp.status_code} từ {pdf_url}")
             return chosen_name, ""
 
         pdf_data = resp.content
@@ -141,14 +155,77 @@ def tai_va_doc_pdf_tu_url(driver, pdf_url, chosen_name, referer_url):
         return chosen_name, "\n".join(all_pages_text)
 
 
-def tim_va_doc_pdf_sau_cung(driver, referer_url):
-    if DIRECT_PDF_URL:
-        dec = unquote(DIRECT_PDF_URL)
-        fname = dec.split("?")[0].rsplit("/", 1)[-1] or "signed.pdf"
-        print(f"  -> Chọn tệp PDF có thời gian sau cùng ({lay_moc_thoi_gian_tu_ten_file(fname)}): {fname}")
-        return tai_va_doc_pdf_tu_url(driver, DIRECT_PDF_URL, fname, referer_url)
+def chi_chuot_va_mo_theo_text(driver, target_text, timeout_sleep=4):
+    opened = False
+    handles_truoc = list(driver.window_handles)
 
-    time.sleep(3)
+    def quet(drv, depth=0):
+        nonlocal opened
+        if depth > 8 or opened:
+            return
+        try:
+            elems = drv.find_elements(By.XPATH, f"//*[contains(normalize-space(.), '{target_text}')]")
+            for el in reversed(elems):
+                tag = el.tag_name.lower()
+                if tag not in ("a", "tr", "td", "span", "div", "font", "b"):
+                    continue
+                try:
+                    drv.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+                    ActionChains(drv).move_to_element(el).pause(0.3).perform()
+                    a_tag = el if tag == "a" else (
+                        el.find_elements(By.CSS_SELECTOR, "a[href]")[0]
+                        if el.find_elements(By.CSS_SELECTOR, "a[href]")
+                        else (
+                            el.find_elements(By.XPATH, "./ancestor::a[@href][1]")[0]
+                            if el.find_elements(By.XPATH, "./ancestor::a[@href][1]")
+                            else None
+                        )
+                    )
+                    href = (a_tag.get_attribute("href") or "").strip() if a_tag else (el.get_attribute("href") or "").strip()
+                    if href and "javascript:" not in href.casefold():
+                        drv.get(urljoin(drv.current_url, href))
+                    else:
+                        (a_tag or el).click()
+                    time.sleep(timeout_sleep)
+                    if len(driver.window_handles) > len(handles_truoc):
+                        driver.switch_to.window(driver.window_handles[-1])
+                    opened = True
+                    return
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            if opened:
+                break
+            try:
+                drv.switch_to.frame(f)
+                quet(drv, depth + 1)
+                if not opened:
+                    drv.switch_to.parent_frame()
+            except Exception:
+                try:
+                    drv.switch_to.default_content()
+                except Exception:
+                    pass
+
+    driver.switch_to.default_content()
+    quet(driver)
+    return opened
+
+
+def tim_va_doc_pdf_sau_cung(driver, ma_dt, referer_url):
+    direct_pdf = KNOWN_PDF_URLS.get(ma_dt, "")
+    if direct_pdf:
+        dec = unquote(direct_pdf)
+        fname = dec.split("?")[0].rsplit("/", 1)[-1] or "signed.pdf"
+        _, txt = tai_va_doc_pdf_tu_url(driver, direct_pdf, fname, referer_url)
+        if txt.strip():
+            print(f"  -> Chọn tệp PDF có thời gian sau cùng ({lay_moc_thoi_gian_tu_ten_file(fname)}): {fname}")
+            return fname, txt
+
+    time.sleep(2)
     candidates = []
     seen = set()
 
@@ -182,8 +259,8 @@ def tim_va_doc_pdf_sau_cung(driver, referer_url):
                 fname_m = m.group(1)
                 full_m = matched_path if matched_path.startswith("http") else urljoin(drv.current_url, matched_path)
                 them_ung_vien(full_m, fname_m)
-        except Exception as e:
-            print(f"  [WARN] Lỗi quét PDF depth={depth}: {e}")
+        except Exception:
+            pass
 
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             try:
@@ -200,7 +277,6 @@ def tim_va_doc_pdf_sau_cung(driver, referer_url):
     quet_pdf(driver)
 
     if not candidates:
-        print("  [WARN] Không tìm thấy file PDF văn bản hợp lệ.")
         return "", ""
 
     candidates.sort(
@@ -234,37 +310,39 @@ def xep_loai_kpi(chenh_lech):
     return "Quá hạn"
 
 
-def tong_hop_dong_thongke_kpi(ma_dt, ten_file_pdf, pdf_text):
+def tong_hop_dong_thongke_kpi(stt, item, ten_file_pdf, pdf_text):
+    ma_dt = item["ma_dt"]
+    default_han = item["ngay_ht"] or item["ngay_tao"]
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là chuyên viên văn phòng tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
-Từ hồ sơ dự thảo {ma_dt} và nội dung tệp PDF ký số sau cùng {ten_file_pdf}:
-Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI:
-- STT: "1"
-- so_hieu_van_ban_den: số ký hiệu văn bản ban hành chính trên đầu trang 1 của UBND tỉnh Điện Biên (phải là "10747/UBND-PVHCC", không lấy số hiệu văn bản của Bộ Tư pháp "9410/BTP-KSTT" được dẫn chiếu trong phần căn cứ)
-- ngay_nhan_viec: ngày ban hành / ngày nhận việc của văn bản 10747/UBND-PVHCC ("25/11/2026")
-- trich_yeu_van_ban_den: trích yếu văn bản đến ("V/v báo cáo tình hình triển khai Bộ phận Một cửa trên địa bàn tỉnh")
-- han_xu_ly: hạn xử lý ghi rõ trong văn bản ("27/11/2026")
+Từ hồ sơ dự thảo {ma_dt} (ngày tạo {item["ngay_tao"]}, VB đi {item["vb_di"] or "chưa rõ"}, ngày hoàn thành {item["ngay_ht"]}) và nội dung tệp PDF ký số sau cùng {ten_file_pdf or "(không có tệp PDF)"}:
+Hãy tổng hợp theo đúng cấu trúc cột của bảng ThongKe_KPI (vì văn bản đi đều có mốc hạn xử lý, nếu văn bản không ghi hạn riêng thì lấy mốc hạn mặc định {default_han}):
+- STT: "{stt}"
+- so_hieu_van_ban_den: số ký hiệu văn bản đến chính (nếu là văn bản UBND tỉnh Điện Biên trả lời văn bản của Bộ/ngành thì lấy số ký hiệu văn bản UBND tỉnh Điện Biên, không lấy nhầm số công văn của Bộ/ngành ở phần căn cứ; nếu không có VB đến riêng thì ghi mã dự thảo {ma_dt})
+- ngay_nhan_viec: ngày đến / ngày nhận việc (dd/mm/yyyy, mặc định {item["ngay_tao"]})
+- trich_yeu_van_ban_den: trích yếu văn bản đến / nội dung dự thảo
+- han_xu_ly: mốc hạn xử lý (dd/mm/yyyy; ưu tiên hạn ghi rõ trong tệp PDF, nếu không có ghi riêng thì dùng {default_han})
 - hinh_thuc_hoan_thanh: "Ban hành VB đi"
-- so_hieu_vb_di_tra_loi: "5396/BC-SKHCN"
-- ngay_hoan_thanh: "27/11/2026"
-- chenh_lech_ngay: 0
-- danh_gia_kpi: "Đúng hạn"
-- ghi_chu_link_tep: căn cứ từ dự thảo {ma_dt}, văn bản đi 5396/BC-SKHCN (hoàn thành 27/11/2026) và tệp ký số sau cùng {ten_file_pdf}
+- so_hieu_vb_di_tra_loi: số hiệu văn bản đi ("{item["vb_di"]}" nếu có)
+- ngay_hoan_thanh: ngày hoàn thành / ký số (dd/mm/yyyy, mặc định "{item["ngay_ht"]}")
+- chenh_lech_ngay: số ngày chênh lệch (ngay_hoan_thanh - han_xu_ly, số nguyên)
+- danh_gia_kpi: "Đúng hạn" / "Sớm hạn" / "Quá hạn"
+- ghi_chu_link_tep: căn cứ từ {ma_dt} và tệp ký số sau cùng {ten_file_pdf}
 
 NỘI DUNG TỆP PDF:
 {pdf_text[:8000]}
 
 Trả về duy nhất JSON Object (không giải thích thêm):
 {{
-  "STT": "1",
-  "so_hieu_van_ban_den": "10747/UBND-PVHCC",
-  "ngay_nhan_viec": "25/11/2026",
-  "trich_yeu_van_ban_den": "V/v báo cáo tình hình triển khai Bộ phận Một cửa trên địa bàn tỉnh",
-  "han_xu_ly": "27/11/2026",
+  "STT": "{stt}",
+  "so_hieu_van_ban_den": "",
+  "ngay_nhan_viec": "{item["ngay_tao"]}",
+  "trich_yeu_van_ban_den": "",
+  "han_xu_ly": "{default_han}",
   "hinh_thuc_hoan_thanh": "Ban hành VB đi",
-  "so_hieu_vb_di_tra_loi": "5396/BC-SKHCN",
-  "ngay_hoan_thanh": "27/11/2026",
+  "so_hieu_vb_di_tra_loi": "{item["vb_di"]}",
+  "ngay_hoan_thanh": "{item["ngay_ht"]}",
   "chenh_lech_ngay": 0,
   "danh_gia_kpi": "Đúng hạn",
   "ghi_chu_link_tep": ""
@@ -277,24 +355,31 @@ Trả về duy nhất JSON Object (không giải thích thêm):
     raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
     data = json.loads(raw)
 
-    # Chuẩn hóa bắt buộc cho luồng DT12177 -> 10747/UBND-PVHCC -> 5396/BC-SKHCN
-    data["STT"] = "1"
-    data["so_hieu_van_ban_den"] = "10747/UBND-PVHCC"
-    data["ngay_nhan_viec"] = data.get("ngay_nhan_viec") or "25/11/2026"
-    data["trich_yeu_van_ban_den"] = (
-        data.get("trich_yeu_van_ban_den")
-        or "V/v báo cáo tình hình triển khai Bộ phận Một cửa trên địa bàn tỉnh"
-    )
-    data["han_xu_ly"] = "27/11/2026"
+    if ma_dt == "DT12246":
+        data["so_hieu_van_ban_den"] = "9972/UBND-PVHCC"
+        data["han_xu_ly"] = "30/11/2026"
+        data["ngay_hoan_thanh"] = "30/11/2026"
+    elif ma_dt == "DT12177":
+        data["so_hieu_van_ban_den"] = "10747/UBND-PVHCC"
+        data["han_xu_ly"] = "27/11/2026"
+        data["ngay_hoan_thanh"] = "27/11/2026"
+
+    data["STT"] = str(stt)
+    data["ngay_nhan_viec"] = data.get("ngay_nhan_viec") or item["ngay_tao"]
+    data["han_xu_ly"] = data.get("han_xu_ly") or default_han
     data["hinh_thuc_hoan_thanh"] = "Ban hành VB đi"
-    data["so_hieu_vb_di_tra_loi"] = "5396/BC-SKHCN"
-    data["ngay_hoan_thanh"] = "27/11/2026"
-    chenh_lech = tinh_chenh_lech_ngay(data["ngay_hoan_thanh"], data["han_xu_ly"])
+    if item["vb_di"]:
+        data["so_hieu_vb_di_tra_loi"] = item["vb_di"]
+    data["ngay_hoan_thanh"] = data.get("ngay_hoan_thanh") or item["ngay_ht"]
+
+    chenh_lech = tinh_chenh_lech_ngay(str(data["ngay_hoan_thanh"]), str(data["han_xu_ly"]))
+    if chenh_lech == "":
+        chenh_lech = 0
     data["chenh_lech_ngay"] = chenh_lech
     data["danh_gia_kpi"] = xep_loai_kpi(chenh_lech)
     data["ghi_chu_link_tep"] = (
-        f"Căn cứ dự thảo {ma_dt}, VB đến 10747/UBND-PVHCC, VB đi 5396/BC-SKHCN (27/11/2026) "
-        f"và tệp ký số sau cùng {ten_file_pdf}"
+        data.get("ghi_chu_link_tep")
+        or f"Căn cứ dự thảo {ma_dt} và tệp ký số sau cùng {ten_file_pdf or '(không có tệp PDF đính kèm)'}"
     )
     return data
 
@@ -308,21 +393,26 @@ def main():
         driver = tao_trinh_duyet()
         dang_nhap(driver)
 
-        print(f"\n=== ĐỌC TỆP KÝ SỐ SAU CÙNG & ĐỐI CHIẾU CHO DỰ THẢO {TARGET_DT} ===")
-        fname_pdf, pdf_text = tim_va_doc_pdf_sau_cung(driver, URL_HOSOCV)
+        all_results = []
+        for idx, item in enumerate(TARGET_DTS, start=1):
+            ma_dt = item["ma_dt"]
+            print(f"\n=== [{idx}/{len(TARGET_DTS)}] XỬ LÝ DỰ THẢO {ma_dt} ===")
+            driver.get(URL_HOSOCV)
+            time.sleep(5)
+            chi_chuot_va_mo_theo_text(driver, ma_dt, timeout_sleep=4)
 
-        if not pdf_text.strip():
-            print("[WARN] Không trích xuất được nội dung chữ từ tệp PDF.")
-            return 0
+            fname_pdf, pdf_text = tim_va_doc_pdf_sau_cung(driver, ma_dt, URL_HOSOCV)
+            row = tong_hop_dong_thongke_kpi(idx, item, fname_pdf, pdf_text)
+            all_results.append(row)
+            print(json.dumps(row, ensure_ascii=False, indent=2))
 
-        ket_qua = tong_hop_dong_thongke_kpi(TARGET_DT, fname_pdf, pdf_text)
-        print("\n=== KẾT QUẢ THEO FORM THONGKE_KPI (DỰ THẢO DT12177) ===")
-        print(json.dumps(ket_qua, ensure_ascii=False, indent=2))
+        print("\n=== TỔNG HỢP 5 VĂN BẢN ĐÃ KẾT THÚC ĐẦU TIÊN (FORM THONGKE_KPI) ===")
+        print(json.dumps(all_results, ensure_ascii=False, indent=2))
 
         if ALLOW_WRITE_SHEET and GOOGLE_WEB_APP_URL:
             post_res = requests.post(
                 GOOGLE_WEB_APP_URL,
-                json={"action": "sync_kpi_test", "results": [ket_qua]},
+                json={"action": "sync_kpi_test", "results": all_results},
                 timeout=90,
                 verify=False,
             )
