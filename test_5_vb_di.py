@@ -1,139 +1,339 @@
+import builtins
+import json
 import os
 import re
-import json
-import requests
-import pypdf
+import sys
+import time
+import unicodedata
+import warnings
+from datetime import datetime
 from io import BytesIO
-from bs4 import BeautifulSoup
-import google.generativeai as genai
+from urllib.parse import unquote, urlparse
+
+import requests
+import urllib3
+from google import genai
+from pypdf import PdfReader
+from selenium import webdriver
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 
-def get_env_any(*names):
-    """Tự động dò lấy đúng biến Secrets đang có sẵn trên GitHub của bạn."""
-    for name in names:
-        val = os.getenv(name)
-        if val and val.strip():
-            return val.strip()
-    return ""
+def print(*args, **kwargs):
+    kwargs.setdefault("flush", True)
+    builtins.print(*args, **kwargs)
 
 
-# Tự động nhận diện các biến Secrets bạn đã lưu từ trước
-HSCV_BASE_URL = "https://hscvkhcn.dienbien.gov.vn"
-HSCV_USER = get_env_any("HSCV_USER", "HSCV_USERNAME", "USERNAME")
-HSCV_PASS = get_env_any("HSCV_PASS", "HSCV_PASSWORD", "PASSWORD")
-GEMINI_API_KEY = get_env_any("GEMINI_API_KEY", "GOOGLE_API_KEY")
-WEB_APP_URL = get_env_any(
-    "GOOGLE_WEB_APP_URL",
-    "WEB_APP_URL",
-    "APPS_SCRIPT_URL",
-    "APPS_SCRIPT_WEBHOOK",
-    "SHEET_WEBHOOK_URL"
-)
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+warnings.filterwarnings("ignore")
+
+# Dùng chung cấu hình chuẩn như sync_documents.py
+HOST = "hscvkhcn.dienbien.gov.vn"
+URL_LOGIN = f"https://{HOST}/qlvb/index.nsf"
+USERNAME = "hoanph.skhcn"
+OFFICE_PASSWORD = os.getenv("OFFICE_PASSWORD", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
 
 TEST_LIMIT = 5  # Chạy thử 5 văn bản đi gần nhất
-AUTHOR_MARKERS = ["VP(PHH)", "VP (PHH)", "Phạm Hữu Hoàn"]
-
-genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel("gemini-2.5-flash")
 
 
-class HSCVOutgoingScanner:
-    def __init__(self):
-        self.session = requests.Session()
-        self.session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        })
+def chuan_hoa(text):
+    text = unicodedata.normalize("NFC", text or "")
+    return re.sub(r"\s+", " ", text).strip()
 
-    def login(self):
-        login_url = f"{HSCV_BASE_URL}/names.nsf?Login"
-        payload = {
-            "Username": HSCV_USER,
-            "Password": HSCV_PASS,
-            "RedirectTo": "/qlvb/qlvb_khcn.nsf"
-        }
-        resp = self.session.post(login_url, data=payload, timeout=30)
-        resp.raise_for_status()
-        print("[OK] Đăng nhập HSCV thành công.")
 
-    def get_recent_outgoing(self, limit=5):
-        url = f"{HSCV_BASE_URL}/qlvb/qlvb_khcn.nsf/vwVanBanDi?OpenView&Count=30"
-        resp = self.session.get(url, timeout=30)
-        resp.encoding = "utf-8"
-        soup = BeautifulSoup(resp.text, "html.parser")
+def bo_dau_nhan(text):
+    text = chuan_hoa(text).casefold()
+    text = unicodedata.normalize("NFD", text)
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+    text = text.replace("đ", "d")
+    text = re.sub(r"\s*/\s*", "/", text)
+    return text.rstrip(":").strip()
 
-        docs = []
-        for row in soup.select("table tr"):
-            cols = [c.get_text(" ", strip=True) for c in row.find_all("td")]
-            link_tag = row.find("a", href=True)
-            if not link_tag or len(cols) < 4:
+
+def tao_trinh_duyet():
+    options = Options()
+    options.add_argument("--headless=new")
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--window-size=1366,900")
+    options.accept_insecure_certs = True
+    driver = webdriver.Chrome(options=options)
+    driver.set_page_load_timeout(60)
+    return driver
+
+
+def dang_nhap(driver):
+    if not OFFICE_PASSWORD:
+        raise RuntimeError("Thiếu biến môi trường OFFICE_PASSWORD.")
+
+    wait = WebDriverWait(driver, 40)
+    driver.get(URL_LOGIN)
+
+    user_input = wait.until(EC.visibility_of_element_located((By.NAME, "Username")))
+    pass_input = wait.until(EC.visibility_of_element_located((By.NAME, "Password")))
+
+    user_input.clear()
+    user_input.send_keys(USERNAME)
+    pass_input.clear()
+    pass_input.send_keys(OFFICE_PASSWORD)
+
+    form = pass_input.find_element(By.XPATH, "./ancestor::form[1]")
+    form.find_element(By.CSS_SELECTOR, "input[type='submit']").click()
+    wait.until(EC.invisibility_of_element_located((By.NAME, "Password")))
+    print("-> Đăng nhập thành công vào hệ thống HSCV!")
+
+
+def mo_danh_sach_van_ban_di(driver):
+    """Mở danh sách văn bản đi (thử trực tiếp vbdi.nsf, nếu cần thì click menu Văn bản đi)."""
+    candidate_urls = [
+        f"https://{HOST}/qlvb/vbdi.nsf/default?openform",
+        f"https://{HOST}/qlvb/vbdi.nsf",
+    ]
+    for url in candidate_urls:
+        driver.get(url)
+        time.sleep(5)
+        if "vbdi.nsf" in driver.current_url.casefold():
+            # Thử bấm menu danh sách bên trái nếu trang mặc định chưa hiện bảng
+            def click_menu_vbdi(drv, depth=0):
+                if depth > 4:
+                    return
+                for el in drv.find_elements(By.XPATH, "//a | //span | //td | //div"):
+                    try:
+                        txt = chuan_hoa(el.text).casefold()
+                        if txt in {"văn bản đi", "tất cả văn bản đi", "danh sách văn bản đi", "đã ban hành", "văn bản đã phát hành"}:
+                            if el.is_displayed():
+                                drv.execute_script("arguments[0].click();", el)
+                                time.sleep(3)
+                                return
+                    except Exception:
+                        continue
+                for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+                    try:
+                        drv.switch_to.frame(f)
+                        click_menu_vbdi(drv, depth + 1)
+                        drv.switch_to.parent_frame()
+                    except Exception:
+                        drv.switch_to.default_content()
+
+            driver.switch_to.default_content()
+            click_menu_vbdi(driver)
+            return
+
+
+def lay_danh_sach_vb_di(driver, limit=5):
+    danh_sach = []
+    seen_urls = set()
+
+    def quet_khung(drv, depth=0):
+        if depth > 4 or len(danh_sach) >= limit:
+            return
+
+        for row in drv.find_elements(By.TAG_NAME, "tr"):
+            if len(danh_sach) >= limit:
+                break
+            try:
+                links = row.find_elements(
+                    By.XPATH,
+                    ".//a[contains(@href, '/vbdi.nsf/') or contains(@href, 'OpenDocument')]"
+                )
+                url_detail = ""
+                for link in links:
+                    href = link.get_attribute("href") or ""
+                    parsed = urlparse(href)
+                    path = parsed.path.casefold()
+                    if parsed.hostname == HOST and "vbdi.nsf" in path and (
+                        "opendocument" in path or "/0/" in path or "/str/" in path
+                    ):
+                        url_detail = href
+                        break
+
+                if url_detail:
+                    base_url = url_detail.split("?")[0]
+                    if base_url not in seen_urls:
+                        seen_urls.add(base_url)
+                        danh_sach.append({
+                            "row_text": chuan_hoa(row.text),
+                            "url": url_detail
+                        })
+            except Exception:
                 continue
 
-            doc_url = link_tag["href"]
-            if not doc_url.startswith("http"):
-                doc_url = f"{HSCV_BASE_URL}{doc_url}"
-
-            so_hieu_di = cols[1]
-            ngay_ban_hanh = cols[2]
-            trich_yeu_di = cols[3]
-
-            if "/" in so_hieu_di:
-                detail = self._parse_detail_and_pdf(doc_url)
-                docs.append({
-                    "so_hieu_di": so_hieu_di,
-                    "ngay_ban_hanh": detail["ngay_ky_so"] or ngay_ban_hanh,
-                    "trich_yeu_di": trich_yeu_di,
-                    "nguoi_soan": detail["nguoi_soan"],
-                    "pdf_text": detail["pdf_text"]
-                })
-                if len(docs) >= limit:
-                    break
-        return docs
-
-    def _parse_detail_and_pdf(self, doc_url):
-        resp = self.session.get(doc_url, timeout=30)
-        resp.encoding = "utf-8"
-        soup = BeautifulSoup(resp.text, "html.parser")
-
-        pdf_text = ""
-        ngay_ky_so = ""
-        nguoi_soan = ""
-
-        for a in soup.find_all("a", href=True):
-            href = a["href"]
-            if ".pdf" in href.lower():
-                pdf_url = href if href.startswith("http") else f"{HSCV_BASE_URL}{href}"
-                try:
-                    pdf_resp = self.session.get(pdf_url, timeout=30)
-                    reader = pypdf.PdfReader(BytesIO(pdf_resp.content))
-                    for page in reader.pages[:3]:
-                        pdf_text += (page.extract_text() or "") + "\n"
-                except Exception as e:
-                    print(f"[WARN] Không đọc được PDF {pdf_url}: {e}")
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            if len(danh_sach) >= limit:
                 break
+            try:
+                drv.switch_to.frame(f)
+                quet_khung(drv, depth + 1)
+                drv.switch_to.parent_frame()
+            except Exception:
+                drv.switch_to.default_content()
 
-        m_sign = re.search(r"Giờ ký:\s*(\d{4})-(\d{2})-(\d{2})", pdf_text)
-        if m_sign:
-            ngay_ky_so = f"{m_sign.group(3)}/{m_sign.group(2)}/{m_sign.group(1)}"
+    driver.switch_to.default_content()
+    quet_khung(driver)
+    return danh_sach
 
-        for marker in AUTHOR_MARKERS:
-            if marker.lower() in pdf_text.lower():
-                nguoi_soan = marker
-                break
 
-        return {
-            "pdf_text": pdf_text[:4000],
-            "ngay_ky_so": ngay_ky_so,
-            "nguoi_soan": nguoi_soan
-        }
+def lay_gia_tri_o(cell):
+    val_text = chuan_hoa(cell.text)
+    for ctrl in cell.find_elements(By.CSS_SELECTOR, "input, textarea, select"):
+        if not ctrl.is_displayed():
+            continue
+        ctype = (ctrl.get_attribute("type") or "").casefold()
+        if ctype in {"hidden", "password", "checkbox", "radio"}:
+            continue
+        v = chuan_hoa(ctrl.get_attribute("value"))
+        if v:
+            return v
+    return val_text
+
+
+def trich_xuat_chi_tiet_vb_di(driver):
+    so_ky_hieu = ""
+    ngay_ban_hanh = ""
+    trich_yeu = ""
+    nguoi_soan = ""
+
+    def quet_bang(drv, depth=0):
+        nonlocal so_ky_hieu, ngay_ban_hanh, trich_yeu, nguoi_soan
+        if depth > 4:
+            return
+
+        for row in drv.find_elements(By.TAG_NAME, "tr"):
+            cells = row.find_elements(By.XPATH, "./th | ./td")
+            if len(cells) < 2:
+                continue
+            for i in range(len(cells) - 1):
+                nhan = bo_dau_nhan(cells[i].text)
+                if not nhan or len(nhan) > 40:
+                    continue
+                gia_tri = lay_gia_tri_o(cells[i + 1])
+                if not gia_tri:
+                    continue
+
+                if nhan in {"so/ky hieu", "so ky hieu", "so hieu", "so van ban di"} and not so_ky_hieu:
+                    so_ky_hieu = gia_tri
+                elif nhan in {"ngay ban hanh", "ngay ky", "ngay van ban", "ngay phat hanh"} and not ngay_ban_hanh:
+                    ngay_ban_hanh = gia_tri
+                elif nhan in {"trich yeu", "trich yeu noi dung"} and not trich_yeu:
+                    trich_yeu = gia_tri
+                elif nhan in {"nguoi soan", "chuyen vien soan thao", "nguoi tao"} and not nguoi_soan:
+                    nguoi_soan = gia_tri
+
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            try:
+                drv.switch_to.frame(f)
+                quet_bang(drv, depth + 1)
+                drv.switch_to.parent_frame()
+            except Exception:
+                drv.switch_to.default_content()
+
+    driver.switch_to.default_content()
+    quet_bang(driver)
+    return {
+        "so_hieu_di": so_ky_hieu or "Không xác định",
+        "ngay_ban_hanh": ngay_ban_hanh,
+        "trich_yeu_di": trich_yeu,
+        "nguoi_soan": nguoi_soan,
+    }
+
+
+def lay_moc_thoi_gian_tu_ten_file(filename):
+    cac_moc = []
+    for m in re.finditer(r"(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})", filename):
+        try:
+            d, mo, y, h, mi, s = map(int, m.groups())
+            cac_moc.append(datetime(y, mo, d, h, mi, s))
+        except ValueError:
+            pass
+    for m in re.finditer(r"(\d{2})(\d{2})(\d{4})[_-](\d{2})(\d{2})(\d{2})", filename):
+        try:
+            d, mo, y, h, mi, s = map(int, m.groups())
+            cac_moc.append(datetime(y, mo, d, h, mi, s))
+        except ValueError:
+            pass
+    return max(cac_moc) if cac_moc else datetime.min
+
+
+def tim_va_doc_pdf_vb_di(driver, detail_url):
+    files = []
+
+    def quet_link_pdf(drv, depth=0):
+        if depth > 4:
+            return
+        for link in drv.find_elements(By.CSS_SELECTOR, "a[href]"):
+            href = link.get_attribute("href") or ""
+            parsed = urlparse(href)
+            if parsed.scheme != "https" or parsed.hostname != HOST:
+                continue
+            path = unquote(parsed.path)
+            if "/$file/" not in path.casefold():
+                continue
+            filename = path.rsplit("/", 1)[-1]
+            if filename.casefold().endswith(".pdf"):
+                if not any(u == href for u, _ in files):
+                    files.append((href, filename))
+
+        for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
+            try:
+                drv.switch_to.frame(f)
+                quet_link_pdf(drv, depth + 1)
+                drv.switch_to.parent_frame()
+            except Exception:
+                drv.switch_to.default_content()
+
+    driver.switch_to.default_content()
+    quet_link_pdf(driver)
+    if not files:
+        return ""
+
+    dongdau_files = [(u, f) for u, f in files if "dongdau" in f.casefold()]
+    if dongdau_files:
+        dongdau_files.sort(key=lambda item: lay_moc_thoi_gian_tu_ten_file(item[1]), reverse=True)
+        pdf_url, fname = dongdau_files[0]
+    else:
+        files.sort(key=lambda item: lay_moc_thoi_gian_tu_ten_file(item[1]), reverse=True)
+        pdf_url, fname = files[0]
+
+    print(f"  -> Đọc file PDF: {fname}")
+    with requests.Session() as session:
+        session.headers.update({
+            "User-Agent": driver.execute_script("return navigator.userAgent"),
+            "Referer": detail_url,
+        })
+        for cookie in driver.get_cookies():
+            domain = cookie.get("domain", HOST)
+            if HOST in domain:
+                session.cookies.set(cookie["name"], cookie["value"], domain=domain, path=cookie.get("path", "/"))
+
+        resp = session.get(pdf_url, verify=False, timeout=30)
+        if resp.status_code != 200:
+            return ""
+        pdf_data = resp.content
+        idx_pdf = pdf_data.find(b"%PDF-")
+        if idx_pdf > 0:
+            pdf_data = pdf_data[idx_pdf:]
+
+        reader = PdfReader(BytesIO(pdf_data), strict=False)
+        text = ""
+        for page in reader.pages[:3]:
+            t = page.extract_text()
+            if t:
+                text += t + "\n"
+        return text
 
 
 def fetch_vb_den_from_sheet():
-    resp = requests.get(f"{WEB_APP_URL}?action=get_vb_den", timeout=30)
+    resp = requests.get(f"{GOOGLE_WEB_APP_URL}?action=get_vb_den", timeout=30, verify=False)
     resp.raise_for_status()
     return resp.json().get("data", [])
 
 
 def match_with_gemini(outgoing_5, incoming_list):
+    client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
 Bạn là trợ lý hành chính tại Sở Khoa học và Công nghệ tỉnh Điện Biên.
 Hãy đối chiếu 5 VĂN BẢN ĐI gần nhất dưới đây với danh sách VĂN BẢN ĐẾN để xác định văn bản đi nào trả lời/thực hiện nhiệm vụ của văn bản đến nào (dựa trên phần "Căn cứ...", "Thực hiện Công văn số...", hoặc trùng nội dung nhiệm vụ).
@@ -156,38 +356,77 @@ Trả về duy nhất JSON Array (không giải thích thêm):
   }}
 ]
 """
-    res = model.generate_content(prompt)
+    res = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+    )
     raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
     return json.loads(raw)
 
 
 def main():
-    if not WEB_APP_URL:
-        raise ValueError("Chưa lấy được link Web App Google Sheets từ Secrets!")
+    if not GOOGLE_WEB_APP_URL or not GEMINI_API_KEY:
+        raise RuntimeError("Thiếu GOOGLE_WEB_APP_URL hoặc GEMINI_API_KEY trong GitHub Secrets.")
 
-    scanner = HSCVOutgoingScanner()
-    scanner.login()
+    driver = None
+    try:
+        driver = tao_trinh_duyet()
+        dang_nhap(driver)
 
-    outgoing_5 = scanner.get_recent_outgoing(limit=TEST_LIMIT)
-    print(f"[INFO] Đã lấy {len(outgoing_5)} văn bản đi gần nhất:")
-    for i, doc in enumerate(outgoing_5, 1):
-        print(f"  {i}. {doc['so_hieu_di']} | Ngày: {doc['ngay_ban_hanh']} | {doc['trich_yeu_di'][:60]}")
+        mo_danh_sach_van_ban_di(driver)
+        raw_docs = lay_danh_sach_vb_di(driver, limit=TEST_LIMIT)
+        print(f"[INFO] Đã lấy {len(raw_docs)} văn bản đi gần nhất.")
 
-    incoming_list = fetch_vb_den_from_sheet()
-    print(f"[INFO] Đã tải {len(incoming_list)} văn bản đến từ sheet VB_Den.")
+        outgoing_5 = []
+        for idx, item in enumerate(raw_docs, start=1):
+            print(f"\n--- Đọc chi tiết VB đi {idx}/{len(raw_docs)} ---")
+            driver.get(item["url"])
+            WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
+            time.sleep(1)
 
-    results = match_with_gemini(outgoing_5, incoming_list)
-    print("\n=== KẾT QUẢ ĐỐI CHIẾU AI ===")
-    print(json.dumps(results, ensure_ascii=False, indent=2))
+            info = trich_xuat_chi_tiet_vb_di(driver)
+            pdf_text = tim_va_doc_pdf_vb_di(driver, item["url"])
 
-    post_res = requests.post(
-        WEB_APP_URL,
-        json={"action": "sync_kpi_test", "results": results},
-        timeout=30
-    )
-    print("\n=== PHẢN HỒI TỪ GOOGLE SHEETS ===")
-    print(post_res.text)
+            # Lấy ngày ký số từ chữ ký điện tử nếu có (VD: Giờ ký: 2026-11-27T16:22:15)
+            m_sign = re.search(r"Giờ ký:\s*(\d{4})-(\d{2})-(\d{2})", pdf_text)
+            ngay_ky_so = f"{m_sign.group(3)}/{m_sign.group(2)}/{m_sign.group(1)}" if m_sign else ""
+
+            ngay_chot = ngay_ky_so or info["ngay_ban_hanh"]
+            print(f"  -> Số hiệu: {info['so_hieu_di']} | Ngày: {ngay_chot} | Trích yếu: {info['trich_yeu_di'][:60]}")
+
+            outgoing_5.append({
+                "so_hieu_di": info["so_hieu_di"],
+                "ngay_ban_hanh": ngay_chot,
+                "trich_yeu_di": info["trich_yeu_di"],
+                "nguoi_soan": info["nguoi_soan"],
+                "row_text": item["row_text"],
+                "pdf_text": pdf_text[:4000]
+            })
+
+        incoming_list = fetch_vb_den_from_sheet()
+        print(f"\n[INFO] Đã tải {len(incoming_list)} văn bản đến từ sheet VB_Den.")
+
+        if not outgoing_5:
+            print("[WARN] Chưa lấy được văn bản đi nào, dừng gửi AI.")
+            return 0
+
+        results = match_with_gemini(outgoing_5, incoming_list)
+        print("\n=== KẾT QUẢ ĐỐI CHIẾU AI ===")
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+
+        post_res = requests.post(
+            GOOGLE_WEB_APP_URL,
+            json={"action": "sync_kpi_test", "results": results},
+            timeout=30,
+            verify=False
+        )
+        print("\n=== PHẢN HỒI TỪ GOOGLE SHEETS ===")
+        print(post_res.text)
+        return 0
+    finally:
+        if driver:
+            driver.quit()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
