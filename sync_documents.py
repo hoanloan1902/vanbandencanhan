@@ -19,9 +19,11 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
+
 def print(*args, **kwargs):
-    kwargs.setdefault('flush', True)
+    kwargs.setdefault("flush", True)
     builtins.print(*args, **kwargs)
+
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 warnings.filterwarnings("ignore")
@@ -30,6 +32,7 @@ HOST = "hscvkhcn.dienbien.gov.vn"
 URL_LOGIN = f"https://{HOST}/qlvb/index.nsf"
 USERNAME = "hoanph.skhcn"
 GOOGLE_WEB_APP_URL = os.getenv("GOOGLE_WEB_APP_URL", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 # Cấu hình Zalo Bot (lấy từ GitHub Actions Secrets)
 ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "").strip()
@@ -38,6 +41,7 @@ ZALO_API_URL_TEMPLATE = os.getenv(
     "ZALO_API_URL_TEMPLATE",
     "https://bot-api.zapps.me/bot{token}/sendMessage"
 ).strip()
+
 
 def tao_trinh_duyet():
     options = Options()
@@ -49,6 +53,7 @@ def tao_trinh_duyet():
     driver = webdriver.Chrome(options=options)
     driver.set_page_load_timeout(60)
     return driver
+
 
 def dang_nhap(driver):
     password = os.getenv("OFFICE_PASSWORD", "")
@@ -71,22 +76,26 @@ def dang_nhap(driver):
     wait.until(EC.invisibility_of_element_located((By.NAME, "Password")))
     print("-> Đăng nhập thành công vào hệ thống HSCV!")
 
+
 def thu_thập_thong_tin_trang_hien_tai(driver, seen_urls):
     danh_sach = []
-    
+
     def quet_khung(drv, depth=0):
-        if depth > 4: 
+        if depth > 4:
             return
-        
+
         rows = drv.find_elements(By.TAG_NAME, "tr")
         for row in rows:
             try:
                 checkboxes = row.find_elements(By.XPATH, "./td//input[@type='checkbox']")
                 if not checkboxes:
                     continue
-                
+
                 row_text = row.text.strip()
-                links = row.find_elements(By.XPATH, ".//a[contains(@href, '/vbden.nsf/str/') or contains(@href, '/vbden.nsf/0/') or contains(@href, 'OpenDocument')]")
+                links = row.find_elements(
+                    By.XPATH,
+                    ".//a[contains(@href, '/vbden.nsf/str/') or contains(@href, '/vbden.nsf/0/') or contains(@href, 'OpenDocument')]"
+                )
                 url_detail = ""
                 for link in links:
                     href = link.get_attribute("href") or ""
@@ -95,7 +104,7 @@ def thu_thập_thong_tin_trang_hien_tai(driver, seen_urls):
                     if parsed.hostname == HOST and any(sub in path for sub in ["/vbden.nsf/str/", "/vbden.nsf/0/", "opendocument"]):
                         url_detail = href
                         break
-                
+
                 if url_detail:
                     base_url = url_detail.split("?")[0]
                     if base_url not in seen_urls:
@@ -106,7 +115,7 @@ def thu_thập_thong_tin_trang_hien_tai(driver, seen_urls):
                         })
             except Exception:
                 continue
-                
+
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             try:
                 drv.switch_to.frame(f)
@@ -118,6 +127,7 @@ def thu_thập_thong_tin_trang_hien_tai(driver, seen_urls):
     driver.switch_to.default_content()
     quet_khung(driver)
     return danh_sach
+
 
 def chuyen_trang_tiep(driver, so_trang_tiep):
     def click_next(drv):
@@ -136,7 +146,7 @@ def chuyen_trang_tiep(driver, so_trang_tiep):
                     return True
         except Exception:
             pass
-        
+
         for f in drv.find_elements(By.CSS_SELECTOR, "frame, iframe"):
             try:
                 drv.switch_to.frame(f)
@@ -150,9 +160,11 @@ def chuyen_trang_tiep(driver, so_trang_tiep):
     driver.switch_to.default_content()
     return click_next(driver)
 
+
 def chuan_hoa(text):
     text = unicodedata.normalize("NFC", text or "")
     return re.sub(r"\s+", " ", text).strip()
+
 
 def bo_dau_nhan(text):
     text = chuan_hoa(text).casefold()
@@ -161,6 +173,7 @@ def bo_dau_nhan(text):
     text = text.replace("đ", "d")
     text = re.sub(r"\s*/\s*", "/", text)
     return text.rstrip(":").strip()
+
 
 def lay_gia_tri_o(cell):
     val_text = chuan_hoa(cell.text)
@@ -175,6 +188,7 @@ def lay_gia_tri_o(cell):
         if v:
             return v
     return val_text
+
 
 def trich_xuat_tu_trang_chi_tiet(driver):
     so_ky_hieu = ""
@@ -259,6 +273,7 @@ def trich_xuat_tu_trang_chi_tiet(driver):
         "trich_yeu": trich_yeu or "Không có trích yếu"
     }
 
+
 def lay_moc_thoi_gian_tu_ten_file(filename):
     cac_moc = []
     for m in re.finditer(r'(\d{2})[.-](\d{2})[.-](\d{4})[_-](\d{2})[h:-](\d{2})[p:-](\d{2})', filename):
@@ -276,6 +291,7 @@ def lay_moc_thoi_gian_tu_ten_file(filename):
             pass
 
     return max(cac_moc) if cac_moc else datetime.min
+
 
 def tim_file_van_ban_moi_nhat(driver):
     files = []
@@ -318,6 +334,7 @@ def tim_file_van_ban_moi_nhat(driver):
     files.sort(key=lambda item: lay_moc_thoi_gian_tu_ten_file(item[1]), reverse=True)
     return files[0]
 
+
 def tai_pdf(driver, pdf_url, detail_url):
     with requests.Session() as session:
         session.headers.update({
@@ -328,11 +345,12 @@ def tai_pdf(driver, pdf_url, detail_url):
             domain = cookie.get("domain", HOST)
             if HOST in domain:
                 session.cookies.set(cookie["name"], cookie["value"], domain=domain, path=cookie.get("path", "/"))
-        
+
         response = session.get(pdf_url, stream=True, verify=False, timeout=30)
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}")
         return response.content
+
 
 def kiem_tra_va_trich_xuat_chu(pdf_data):
     idx_pdf = pdf_data.find(b"%PDF-")
@@ -352,6 +370,7 @@ def kiem_tra_va_trich_xuat_chu(pdf_data):
     except Exception:
         return ""
 
+
 def parse_ngay_vn(ngay_str):
     for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%m-%y"):
         try:
@@ -360,35 +379,163 @@ def parse_ngay_vn(ngay_str):
             continue
     return None
 
-def lay_cau_trich_dan_xung_quanh(text, start_pos, end_pos):
-    left = text.rfind(".", 0, start_pos)
-    left_nl = text.rfind("\n", 0, start_pos)
-    start_idx = max(left, left_nl)
-    start_idx = 0 if start_idx == -1 else start_idx + 1
 
-    right = text.find(".", end_pos)
-    right_nl = text.find("\n", end_pos)
-    candidates = [p for p in (right, right_nl) if p != -1]
-    end_idx = min(candidates) + 1 if candidates else min(len(text), end_pos + 120)
+def tach_cac_cau_hoan_chinh(text):
+    """Tách văn bản thành các câu trọn vẹn, tránh cắt nhầm ở tên miền (.com, .vn) hoặc số hiệu."""
+    if not text:
+        return []
+    # Bảo vệ dấu chấm trong tên miền, email, số hiệu có dấu chấm
+    protected = re.sub(r"(?<=\w)\.(?=(?:com|vn|org|net|gov|edu|pdf|doc|docx|xlsx)\b)", "<DOT>", text, flags=re.IGNORECASE)
+    protected = re.sub(r"(?<=\d)\.(?=\d)", "<DOT>", protected)
+    raw_sentences = re.split(r"(?<=[.!?;])\s+|\n+", protected)
+    sentences = []
+    for s in raw_sentences:
+        restored = chuan_hoa(s.replace("<DOT>", ".")).strip(" -•+*")
+        if restored:
+            sentences.append(restored)
+    return sentences
 
-    cau = chuan_hoa(text[start_idx:end_idx])
-    if len(cau) > 260:
-        cau = "..." + chuan_hoa(text[max(0, start_pos - 100):min(len(text), end_pos + 120)]) + "..."
-    return cau
+
+def tom_tat_nhanh_bang_gemini(ngay_han, doan_ngu_canh, trich_yeu):
+    """Dùng Gemini tóm tắt nội dung giao hạn thành 1 câu ngắn gọn, đọc hiểu ngay, không dùng dấu '...'."""
+    if not GEMINI_API_KEY:
+        return ""
+    prompt = (
+        "Hãy tóm tắt nội dung nhiệm vụ giao hạn dưới đây thành DUY NHẤT 1 câu tiếng Việt ngắn gọn, rõ ràng (tối đa 160 ký tự), "
+        "nêu rõ: Việc cần làm + Nơi nhận/Đầu mối + Mốc thời gian hoàn thành.\n"
+        "Quy tắc bắt buộc:\n"
+        "- Viết trọn câu hoàn chỉnh, kết thúc bằng dấu chấm.\n"
+        "- Tuyệt đối KHÔNG dùng dấu ba chấm (...), không cắt ngang chữ, không mở đầu bằng 'Tóm tắt:' hay gạch đầu dòng.\n\n"
+        f"- Trích yếu văn bản: {trich_yeu}\n"
+        f"- Mốc hạn cần nhấn mạnh: trước ngày {ngay_han}\n"
+        f"- Đoạn văn gốc chứa hạn: {doan_ngu_canh}"
+    )
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        resp = requests.post(
+            url,
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 120},
+            },
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            candidates = data.get("candidates") or []
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts") or []
+                summary = chuan_hoa(" ".join(p.get("text", "") for p in parts))
+                summary = summary.replace("...", "").strip(" -•*\"'")
+                if summary and len(summary) >= 15:
+                    if not summary.endswith("."):
+                        summary += "."
+                    return summary[0].upper() + summary[1:]
+    except Exception:
+        pass
+    return ""
+
+
+def rut_gon_cau_giao_han_tu_nhien(cau_goc, ngay_han, trich_yeu):
+    """Rút gọn câu chứa hạn thành 1 câu mạch lạc, trọn ý, tuyệt đối không dùng '...'."""
+    cau = chuan_hoa(cau_goc).replace("...", "").strip(" ,;:-•+*")
+
+    # Loại bỏ phần đánh số đầu mục rườm rà (ví dụ: "2. Giao Công an tỉnh...", "a) Tổ chức...")
+    cau = re.sub(r"^(?:\d+(?:\.\d+)*[.)]\s*|[a-zA-ZđĐ][.)]\s*)", "", cau).strip()
+
+    # Rút gọn các cụm hành chính dài dòng để đọc lướt hiểu ngay
+    rut_gon_cum = [
+        (r"(?i)Sở Khoa học và Công nghệ", "SKHCN"),
+        (r"(?i)Ủy ban nhân dân tỉnh Điện Biên", "UBND tỉnh"),
+        (r"(?i)Ủy ban nhân dân tỉnh", "UBND tỉnh"),
+        (r"(?i)Văn phòng Ủy ban nhân dân tỉnh", "VP UBND tỉnh"),
+        (r"(?i)Trung tâm Phục vụ hành chính công tỉnh", "TT PVHCC tỉnh"),
+        (r"(?i)các cơ quan,\s*đơn vị,\s*địa phương", "các cơ quan, đơn vị"),
+        (r"(?i)các sở,\s*ban,\s*ngành,\s*UBND các xã,\s*phường", "các sở, ngành, địa phương"),
+        (r"(?i)để tổng hợp,\s*tham mưu UBND tỉnh báo cáo.*$", ""),
+        (r"(?i)theo quy định\.?$", ""),
+    ]
+    for pat, repl in rut_gon_cum:
+        cau = re.sub(pat, repl, cau).strip(" ,;:")
+
+    # Nếu câu quá ngắn hoặc bị mất chủ ngữ/động từ (ví dụ bắt đầu bằng tên miền/từ nối), ghép với trích yếu
+    if len(cau) < 28 or re.match(r"^(?:com|vn|org|net|để|và|hoặc|tại|theo|ngày)\b", cau, flags=re.IGNORECASE):
+        ty = re.sub(r"(?i)^(?:v/v|về việc)\s+", "", chuan_hoa(trich_yeu)).strip(" .")
+        cau = f"Thực hiện nội dung {ty} (hoàn thành trước ngày {ngay_han})"
+
+    # Đảm bảo câu ngắn gọn dưới 175 ký tự, cắt trọn tại dấu phẩy/từ hoàn chỉnh (không bao giờ chèn '...')
+    if len(cau) > 175:
+        # Ưu tiên giữ vế chứa mốc ngày hạn
+        m_date = re.search(re.escape(ngay_han), cau)
+        if m_date and m_date.end() <= 175:
+            cut_zone = cau[:max(m_date.end(), 145)]
+            if "," in cut_zone and cut_zone.rfind(",") >= m_date.end():
+                cau = cut_zone[:cut_zone.rfind(",")].strip()
+            else:
+                cau = cut_zone.rsplit(" ", 1)[0].strip() if len(cau) > len(cut_zone) else cut_zone
+        else:
+            # Cắt theo mệnh đề hoặc ranh giới từ trọn vẹn và gắn lại hạn ở cuối
+            cau_ngan = cau[:145].rsplit(" ", 1)[0].strip(" ,;:")
+            if ngay_han not in cau_ngan:
+                cau = f"{cau_ngan} (trước ngày {ngay_han})"
+            else:
+                cau = cau_ngan
+
+    cau = cau.strip(" ,;:-")
+    if not cau.endswith("."):
+        cau += "."
+    return cau[0].upper() + cau[1:]
+
+
+def lay_cau_trich_dan_xung_quanh(text, start_pos, end_pos, ngay_han="", trich_yeu=""):
+    sentences = tach_cac_cau_hoan_chinh(text)
+    cau_chon = ""
+    for idx, sent in enumerate(sentences):
+        if ngay_han and ngay_han in sent:
+            # Nếu câu chứa ngày hạn quá ngắn (chỉ có cụm thời gian), gộp thêm câu liền trước để đủ nghĩa
+            if len(sent) < 45 and idx > 0:
+                cau_chon = f"{sentences[idx - 1]} - {sent}"
+            else:
+                cau_chon = sent
+            break
+
+    if not cau_chon:
+        # Dự phòng nếu chưa khớp chuỗi ngày trực tiếp
+        left_nl = text.rfind("\n", 0, start_pos)
+        right_nl = text.find("\n", end_pos)
+        s_idx = 0 if left_nl == -1 else left_nl + 1
+        e_idx = len(text) if right_nl == -1 else right_nl
+        cau_chon = chuan_hoa(text[s_idx:e_idx])
+
+    # Ưu tiên tóm tắt mượt bằng Gemini nếu có khóa API, không có thì dùng bộ rút gọn câu trọn vẹn
+    ai_summary = tom_tat_nhanh_bang_gemini(ngay_han, cau_chon, trich_yeu)
+    if ai_summary:
+        return ai_summary
+
+    return rut_gon_cau_giao_han_tu_nhien(cau_chon, ngay_han, trich_yeu)
+
 
 def xac_dinh_han_va_trich_dan(thong_tin, pdf_text):
-    combined_text = chuan_hoa(thong_tin["trich_yeu"] + " " + pdf_text)
+    combined_text = chuan_hoa(thong_tin["trich_yeu"] + ". " + pdf_text)
     if not combined_text:
         return "Không có hạn", "-"
 
     lien_quan_skhcn = bool(re.search(r"(?i)(?:sở khoa học và công nghệ|skhcn)", combined_text))
-    giao_chung_cac_so = bool(re.search(r"(?i)(?:các sở,?\s*(?:ban,?\s*)?ngành|các cơ quan,?\s*đơn vị|ubnd các xã,?\s*phường|ubnd các huyện)", combined_text))
-    giao_rieng_so_khac = bool(re.search(r"(?i)sở\s+(?:giao thông vận tải|y tế|giáo dục và đào tạo|tài chính|tài nguyên và môi trường|nông nghiệp và phát triển nông thôn|lao động)", combined_text))
+    giao_chung_cac_so = bool(
+        re.search(r"(?i)(?:các sở,?\s*(?:ban,?\s*)?ngành|các cơ quan,?\s*đơn vị|ubnd các xã,?\s*phường|ubnd các huyện)", combined_text)
+    )
+    giao_rieng_so_khac = bool(
+        re.search(r"(?i)sở\s+(?:giao thông vận tải|y tế|giáo dục và đào tạo|tài chính|tài nguyên và môi trường|nông nghiệp và phát triển nông thôn|lao động)", combined_text)
+    )
 
     ngay_moc = parse_ngay_vn(thong_tin.get("ngay_ban_hanh") or thong_tin.get("ngay_den") or "")
 
-    pattern_han = r"(?i)(?:trước ngày|trong ngày|vào ngày|chậm nhất(?:\s+là)?(?:\s+trong|\s+trước)?\s+ngày|hoàn thành(?:\s+trước|\s+trong)?\s+ngày|thời hạn(?:\s+báo cáo|\s+gửi)?(?:\s+trước|\s+trong)?\s+ngày|thực hiện trước(?:\s+ngày)?|gửi về.*?(?:trước|trong)\s+ngày)\s*[:]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})"
-    
+    pattern_han = (
+        r"(?i)(?:trước ngày|trong ngày|vào ngày|chậm nhất(?:\s+là)?(?:\s+trong|\s+trước)?\s+ngày|"
+        r"hoàn thành(?:\s+trước|\s+trong)?\s+ngày|thời hạn(?:\s+báo cáo|\s+gửi)?(?:\s+trước|\s+trong)?\s+ngày|"
+        r"thực hiện trước(?:\s+ngày)?|gửi về.*?(?:trước|trong)\s+ngày)\s*[:]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})"
+    )
+
     cac_han_tim_thay = []
     for m in re.finditer(pattern_han, combined_text):
         ngay_raw = m.group(1)
@@ -397,8 +544,15 @@ def xac_dinh_han_va_trich_dan(thong_tin, pdf_text):
             continue
         if ngay_moc and dt < ngay_moc:
             continue
-        cau_trich_dan = lay_cau_trich_dan_xung_quanh(combined_text, m.start(), m.end())
-        cac_han_tim_thay.append((dt, ngay_raw.replace("-", "/"), cau_trich_dan))
+        ngay_chuan = dt.strftime("%d/%m/%Y")
+        cau_tom_tat = lay_cau_trich_dan_xung_quanh(
+            combined_text,
+            m.start(),
+            m.end(),
+            ngay_han=ngay_chuan,
+            trich_yeu=thong_tin.get("trich_yeu", ""),
+        )
+        cac_han_tim_thay.append((dt, ngay_chuan, cau_tom_tat))
 
     if not cac_han_tim_thay:
         return "Không có hạn", "-"
@@ -408,13 +562,15 @@ def xac_dinh_han_va_trich_dan(thong_tin, pdf_text):
 
     cac_han_tim_thay.sort(key=lambda x: x[0])
     han_som_nhat = cac_han_tim_thay[0][1]
-    trich_dan_som_nhat = cac_han_tim_thay[0][2]
-    return f"Trước ngày {han_som_nhat}", trich_dan_som_nhat
+    tom_tat_som_nhat = cac_han_tim_thay[0][2]
+    return f"Trước ngày {han_som_nhat}", tom_tat_som_nhat
+
 
 def tao_ten_file_chuan(so_ky_hieu, han_xu_ly):
     so_an_toan = re.sub(r'[\\/*?:"<>|]', '-', so_ky_hieu)
     han_an_toan = re.sub(r'[\\/*?:"<>|]', '-', han_xu_ly)
     return f"[{han_an_toan}]_{so_an_toan}.pdf"
+
 
 def day_du_lieu_len_google_sheets(danh_sach_ket_qua):
     if not GOOGLE_WEB_APP_URL:
@@ -439,15 +595,13 @@ def day_du_lieu_len_google_sheets(danh_sach_ket_qua):
                 "pdf_base64": item.get("pdf_base64", ""),
                 "thoi_gian": thoi_gian_hien_tai
             })
-        
+
         response = requests.post(GOOGLE_WEB_APP_URL, json=payload, timeout=90, verify=False)
         print(f"-> [Google Sheets & Drive Web App] Phản hồi: {response.text}")
     except Exception as e:
         print(f"[!] Lỗi đẩy dữ liệu lên Google Sheets: {e}")
 
-# ==============================================================================
-# TÍNH NĂNG MỚI: LỌC VĂN BẢN BÁO ĐỎ (< 2 NGÀY) VÀ GỬI QUA ZALO BOT
-# ==============================================================================
+
 def tach_ngay_han_tu_chuoi(han_str):
     """Bóc tách ngày từ chuỗi dạng 'Trước ngày 26/11/2026' hoặc '26/11/2026'."""
     han_str = (han_str or "").strip()
@@ -458,6 +612,7 @@ def tach_ngay_han_tu_chuoi(han_str):
         return None
     dt = parse_ngay_vn(m.group(1))
     return dt.date() if dt else None
+
 
 def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
     if not ZALO_BOT_TOKEN or not ZALO_CHAT_ID:
@@ -474,7 +629,6 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
             continue
 
         so_ngay_con_lai = (ngay_han - hom_nay).days
-        # Lọc các văn bản có hạn nhỏ hơn 2 ngày (quá hạn < 0, hôm nay = 0, ngày mai = 1)
         if so_ngay_con_lai < 2:
             if so_ngay_con_lai < 0:
                 nhan = f"🚨 QUÁ HẠN {abs(so_ngay_con_lai)} NGÀY"
@@ -485,12 +639,15 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
 
             chi_dao = item.get("y_kien_chi_dao", "-")
             dong_chi_dao = f"\n   Chỉ đạo: {chi_dao}" if chi_dao and chi_dao != "-" else ""
+            tom_tat_han = item.get("trich_dan_han", "-")
+            dong_tom_tat = f"\n   Nội dung hạn: {tom_tat_han}" if tom_tat_han and tom_tat_han != "-" else ""
 
             ds_bao_do.append((
                 so_ngay_con_lai,
                 f"[{nhan}] {item.get('so_hieu', '')}\n"
                 f"   Trích yếu: {item.get('trich_yeu', '')}\n"
                 f"   Hạn xử lý: {ngay_han.strftime('%d/%m/%Y')}"
+                f"{dong_tom_tat}"
                 f"{dong_chi_dao}"
             ))
 
@@ -498,14 +655,12 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
         print("-> [Zalo Bot] Không có văn bản nào có hạn dưới 2 ngày.")
         return
 
-    # Sắp xếp văn bản quá hạn / gấp nhất lên đầu
     ds_bao_do.sort(key=lambda x: x[0])
     cac_muc = [x[1] for x in ds_bao_do]
 
     url = ZALO_API_URL_TEMPLATE.format(token=ZALO_BOT_TOKEN)
     tieu_de = f"⚠️ CẢNH BÁO VĂN BẢN GẤP (< 2 NGÀY) - {hom_nay.strftime('%d/%m/%Y')}\nTổng số: {len(cac_muc)} văn bản\n====================\n"
 
-    # Tự động chia gói tin nhắn dưới 1800 ký tự để không bị lỗi giới hạn độ dài của Zalo Bot
     goi_tin = []
     doan_hien_tai = tieu_de
     for muc in cac_muc:
@@ -528,6 +683,7 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
     except Exception as e:
         print(f"[!] Lỗi gửi thông báo qua Zalo Bot: {e}")
 
+
 def main():
     driver = None
     try:
@@ -536,7 +692,7 @@ def main():
 
         print("2. Đang đăng nhập hệ thống văn bản...")
         dang_nhap(driver)
-        
+
         print("3. Đang truy cập toàn bộ danh sách văn bản chờ xử lý...")
         url_view = f"https://{HOST}/qlvb/vbden.nsf/default?openform&frm=Private_ChoXL?openForm"
         driver.get(url_view)
@@ -570,7 +726,7 @@ def main():
                 time.sleep(1)
 
                 thong_tin = trich_xuat_tu_trang_chi_tiet(driver)
-                
+
                 pdf_url, fname = tim_file_van_ban_moi_nhat(driver)
                 pdf_text = ""
                 pdf_data = None
@@ -583,7 +739,7 @@ def main():
                         pass
 
                 han_xu_ly, trich_dan_han = xac_dinh_han_va_trich_dan(thong_tin, pdf_text)
-                print(f"  -> Số hiệu: {thong_tin['so_hieu']} | Giao việc: {thong_tin['y_kien_chi_dao']} | Hạn xử lý: {han_xu_ly}")
+                print(f"  -> Số hiệu: {thong_tin['so_hieu']} | Tóm tắt hạn: {trich_dan_han} | Hạn xử lý: {han_xu_ly}")
 
                 pdf_filename = ""
                 pdf_base64 = ""
@@ -611,7 +767,7 @@ def main():
 
         print("\n6. Đang kiểm tra văn bản hạn < 2 ngày để gửi cảnh báo Zalo Bot...")
         gui_canh_bao_zalo_bot(danh_sach_ket_qua)
-        
+
         print("\n=== HOÀN TẤT ĐỒNG BỘ TOÀN BỘ! ===")
         return 0
 
@@ -619,8 +775,9 @@ def main():
         print(f"\n[!] LỖI: {error}")
         return 1
     finally:
-        if driver: 
+        if driver:
             driver.quit()
+
 
 if __name__ == "__main__":
     sys.exit(main())
