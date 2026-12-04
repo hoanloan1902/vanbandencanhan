@@ -37,10 +37,11 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 # Cấu hình Zalo Bot (lấy từ GitHub Actions Secrets)
 ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "").strip()
 ZALO_CHAT_ID = os.getenv("ZALO_CHAT_ID", "").strip()
-ZALO_API_URL_TEMPLATE = os.getenv(
-    "ZALO_API_URL_TEMPLATE",
-    "https://bot-api.zaloplatforms.com/bot{token}/sendMessage"
-).strip()
+_raw_zalo_url = os.getenv("ZALO_API_URL_TEMPLATE", "").strip()
+if _raw_zalo_url.startswith("http") and "bot-api.zapps.me" not in _raw_zalo_url:
+    ZALO_API_URL_TEMPLATE = _raw_zalo_url
+else:
+    ZALO_API_URL_TEMPLATE = "https://bot-api.zaloplatforms.com/bot{token}/sendMessage"
 
 
 def tao_trinh_duyet():
@@ -605,7 +606,10 @@ def tach_ngay_han_tu_chuoi(han_str):
 
 def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
     """Gửi cảnh báo Zalo cho các văn bản báo đỏ (còn <= 2 ngày hoặc đã quá hạn)."""
-    if not ZALO_BOT_TOKEN or not ZALO_CHAT_ID:
+    bot_token = (os.getenv("ZALO_BOT_TOKEN") or ZALO_BOT_TOKEN or "").strip()
+    chat_id = (os.getenv("ZALO_CHAT_ID") or ZALO_CHAT_ID or "").strip()
+
+    if not bot_token or not chat_id:
         print("[!] Chưa cấu hình ZALO_BOT_TOKEN hoặc ZALO_CHAT_ID trong GitHub Secrets (bỏ qua gửi Zalo).")
         return
 
@@ -648,10 +652,7 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
     ds_bao_do.sort(key=lambda x: x[0])
     cac_muc = [x[1] for x in ds_bao_do]
 
-    base_url = ZALO_API_URL_TEMPLATE.format(token=ZALO_BOT_TOKEN)
-    if "bot-api.zapps.me" in base_url and "bot-api.zaloplatforms.com" not in base_url:
-        base_url = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}/sendMessage"
-
+    url = f"https://bot-api.zaloplatforms.com/bot{bot_token}/sendMessage"
     tieu_de = (
         f"🚨 CẢNH BÁO VĂN BẢN BÁO ĐỎ (<= 2 NGÀY / QUÁ HẠN) - {hom_nay.strftime('%d/%m/%Y')}\n"
         f"Tổng số: {len(cac_muc)} văn bản\n"
@@ -672,10 +673,10 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
     try:
         for idx, noi_dung in enumerate(goi_tin, start=1):
             payload = {
-                "chat_id": ZALO_CHAT_ID,
+                "chat_id": chat_id,
                 "text": noi_dung
             }
-            resp = requests.post(base_url, json=payload, timeout=20)
+            resp = requests.post(url, json=payload, timeout=20)
             print(f"-> [Zalo Bot] Gửi phần {idx}/{len(goi_tin)} | HTTP {resp.status_code}: {resp.text}")
     except Exception as e:
         print(f"[!] Lỗi gửi thông báo qua Zalo Bot: {e}")
