@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, timedelta, timezone
 import requests
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 
 app = FastAPI()
 
@@ -61,7 +61,7 @@ def lay_du_lieu_van_ban() -> str:
         resp = requests.get(VAN_BAN_FEED_URL, allow_redirects=True, timeout=25)
         text = resp.text.strip()
         if resp.status_code == 200 and text:
-            return text[:15000]
+            return text[:8000]
         return f"Không tải được dữ liệu (HTTP {resp.status_code})."
     except Exception as e:
         return f"Lỗi khi gọi VAN_BAN_FEED_URL: {e}"
@@ -120,11 +120,11 @@ def goi_gem_tra_loi(cau_hoi: str) -> str:
     payload = {
         "system_instruction": {"parts": [{"text": GEM_VAN_BAN_DEN_RULE}]},
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1800},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1200},
     }
 
     try:
-        resp = requests.post(url, json=payload, timeout=30)
+        resp = requests.post(url, json=payload, timeout=60)
         if resp.status_code != 200:
             return f"Lỗi gọi Gemini API ({resp.status_code}): {resp.text[:250]}"
         data = resp.json()
@@ -138,9 +138,29 @@ def goi_gem_tra_loi(cau_hoi: str) -> str:
         return f"Lỗi kết nối tới Gemini API: {e}"
 
 
+def xu_ly_tin_nhan(chat_id: str, text: str):
+    if text.lower() in {"/quet", "quet", "quét"}:
+        reply = kich_hoat_quet_github()
+    elif text.lower() in {"/help", "help", "lenh", "lệnh"}:
+        reply = (
+            "Trợ lý Gem Văn bản đến trên Bot vanbanden:\n"
+            "• tóm tắt văn bản đến\n"
+            "• tóm tắt văn bản đến có hạn\n"
+            "• tóm tắt văn bản đến hôm nay\n"
+            "• tóm tắt văn bản đến hôm nay có hạn\n"
+            "• Thêm cụm 'kèm nội dung giao hạn' nếu cần xem chi tiết giao hạn\n"
+            "• /quet để chạy quét mới trên GitHub"
+        )
+    else:
+        reply = goi_gem_tra_loi(text)
+
+    gui_tin_zalo(chat_id, reply)
+
+
 @app.post("/webhook/zalo")
 async def zalo_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_bot_api_secret_token: str | None = Header(default=None),
 ):
     if WEBHOOK_SECRET and x_bot_api_secret_token != WEBHOOK_SECRET:
@@ -164,20 +184,5 @@ async def zalo_webhook(
     if ALLOWED_CHAT_ID and chat_id != ALLOWED_CHAT_ID:
         return {"ok": True}
 
-    if text.lower() in {"/quet", "quet", "quét"}:
-        reply = kich_hoat_quet_github()
-    elif text.lower() in {"/help", "help", "lenh", "lệnh"}:
-        reply = (
-            "Trợ lý Gem Văn bản đến trên Bot vanbanden:\n"
-            "• tóm tắt văn bản đến\n"
-            "• tóm tắt văn bản đến có hạn\n"
-            "• tóm tắt văn bản đến hôm nay\n"
-            "• tóm tắt văn bản đến hôm nay có hạn\n"
-            "• Thêm cụm 'kèm nội dung giao hạn' nếu cần xem chi tiết giao hạn\n"
-            "• /quet để chạy quét mới trên GitHub"
-        )
-    else:
-        reply = goi_gem_tra_loi(text)
-
-    gui_tin_zalo(chat_id, reply)
+    background_tasks.add_task(xu_ly_tin_nhan, chat_id, text)
     return {"ok": True}
