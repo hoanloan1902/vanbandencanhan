@@ -39,7 +39,7 @@ ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "").strip()
 ZALO_CHAT_ID = os.getenv("ZALO_CHAT_ID", "").strip()
 ZALO_API_URL_TEMPLATE = os.getenv(
     "ZALO_API_URL_TEMPLATE",
-    "https://bot-api.zapps.me/bot{token}/sendMessage"
+    "https://bot-api.zaloplatforms.com/bot{token}/sendMessage"
 ).strip()
 
 
@@ -384,7 +384,6 @@ def tach_cac_cau_hoan_chinh(text):
     """Tách văn bản thành các câu trọn vẹn, tránh cắt nhầm ở tên miền (.com, .vn) hoặc số hiệu."""
     if not text:
         return []
-    # Bảo vệ dấu chấm trong tên miền, email, số hiệu có dấu chấm
     protected = re.sub(r"(?<=\w)\.(?=(?:com|vn|org|net|gov|edu|pdf|doc|docx|xlsx)\b)", "<DOT>", text, flags=re.IGNORECASE)
     protected = re.sub(r"(?<=\d)\.(?=\d)", "<DOT>", protected)
     raw_sentences = re.split(r"(?<=[.!?;])\s+|\n+", protected)
@@ -439,11 +438,8 @@ def tom_tat_nhanh_bang_gemini(ngay_han, doan_ngu_canh, trich_yeu):
 def rut_gon_cau_giao_han_tu_nhien(cau_goc, ngay_han, trich_yeu):
     """Rút gọn câu chứa hạn thành 1 câu mạch lạc, trọn ý, tuyệt đối không dùng '...'."""
     cau = chuan_hoa(cau_goc).replace("...", "").strip(" ,;:-•+*")
-
-    # Loại bỏ phần đánh số đầu mục rườm rà (ví dụ: "2. Giao Công an tỉnh...", "a) Tổ chức...")
     cau = re.sub(r"^(?:\d+(?:\.\d+)*[.)]\s*|[a-zA-ZđĐ][.)]\s*)", "", cau).strip()
 
-    # Rút gọn các cụm hành chính dài dòng để đọc lướt hiểu ngay
     rut_gon_cum = [
         (r"(?i)Sở Khoa học và Công nghệ", "SKHCN"),
         (r"(?i)Ủy ban nhân dân tỉnh Điện Biên", "UBND tỉnh"),
@@ -458,14 +454,11 @@ def rut_gon_cau_giao_han_tu_nhien(cau_goc, ngay_han, trich_yeu):
     for pat, repl in rut_gon_cum:
         cau = re.sub(pat, repl, cau).strip(" ,;:")
 
-    # Nếu câu quá ngắn hoặc bị mất chủ ngữ/động từ (ví dụ bắt đầu bằng tên miền/từ nối), ghép với trích yếu
     if len(cau) < 28 or re.match(r"^(?:com|vn|org|net|để|và|hoặc|tại|theo|ngày)\b", cau, flags=re.IGNORECASE):
         ty = re.sub(r"(?i)^(?:v/v|về việc)\s+", "", chuan_hoa(trich_yeu)).strip(" .")
         cau = f"Thực hiện nội dung {ty} (hoàn thành trước ngày {ngay_han})"
 
-    # Đảm bảo câu ngắn gọn dưới 175 ký tự, cắt trọn tại dấu phẩy/từ hoàn chỉnh (không bao giờ chèn '...')
     if len(cau) > 175:
-        # Ưu tiên giữ vế chứa mốc ngày hạn
         m_date = re.search(re.escape(ngay_han), cau)
         if m_date and m_date.end() <= 175:
             cut_zone = cau[:max(m_date.end(), 145)]
@@ -474,7 +467,6 @@ def rut_gon_cau_giao_han_tu_nhien(cau_goc, ngay_han, trich_yeu):
             else:
                 cau = cut_zone.rsplit(" ", 1)[0].strip() if len(cau) > len(cut_zone) else cut_zone
         else:
-            # Cắt theo mệnh đề hoặc ranh giới từ trọn vẹn và gắn lại hạn ở cuối
             cau_ngan = cau[:145].rsplit(" ", 1)[0].strip(" ,;:")
             if ngay_han not in cau_ngan:
                 cau = f"{cau_ngan} (trước ngày {ngay_han})"
@@ -492,7 +484,6 @@ def lay_cau_trich_dan_xung_quanh(text, start_pos, end_pos, ngay_han="", trich_ye
     cau_chon = ""
     for idx, sent in enumerate(sentences):
         if ngay_han and ngay_han in sent:
-            # Nếu câu chứa ngày hạn quá ngắn (chỉ có cụm thời gian), gộp thêm câu liền trước để đủ nghĩa
             if len(sent) < 45 and idx > 0:
                 cau_chon = f"{sentences[idx - 1]} - {sent}"
             else:
@@ -500,14 +491,12 @@ def lay_cau_trich_dan_xung_quanh(text, start_pos, end_pos, ngay_han="", trich_ye
             break
 
     if not cau_chon:
-        # Dự phòng nếu chưa khớp chuỗi ngày trực tiếp
         left_nl = text.rfind("\n", 0, start_pos)
         right_nl = text.find("\n", end_pos)
         s_idx = 0 if left_nl == -1 else left_nl + 1
         e_idx = len(text) if right_nl == -1 else right_nl
         cau_chon = chuan_hoa(text[s_idx:e_idx])
 
-    # Ưu tiên tóm tắt mượt bằng Gemini nếu có khóa API, không có thì dùng bộ rút gọn câu trọn vẹn
     ai_summary = tom_tat_nhanh_bang_gemini(ngay_han, cau_chon, trich_yeu)
     if ai_summary:
         return ai_summary
@@ -615,6 +604,7 @@ def tach_ngay_han_tu_chuoi(han_str):
 
 
 def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
+    """Gửi cảnh báo Zalo cho các văn bản báo đỏ (còn <= 2 ngày hoặc đã quá hạn)."""
     if not ZALO_BOT_TOKEN or not ZALO_CHAT_ID:
         print("[!] Chưa cấu hình ZALO_BOT_TOKEN hoặc ZALO_CHAT_ID trong GitHub Secrets (bỏ qua gửi Zalo).")
         return
@@ -629,13 +619,13 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
             continue
 
         so_ngay_con_lai = (ngay_han - hom_nay).days
-        if so_ngay_con_lai < 2:
+        if so_ngay_con_lai <= 2:
             if so_ngay_con_lai < 0:
-                nhan = f"🚨 QUÁ HẠN {abs(so_ngay_con_lai)} NGÀY"
+                nhan = f"🔴 QUÁ HẠN {abs(so_ngay_con_lai)} NGÀY"
             elif so_ngay_con_lai == 0:
                 nhan = "🔴 HẾT HẠN HÔM NAY"
             else:
-                nhan = "🔴 CÒN 1 NGÀY"
+                nhan = f"🔴 GẤP (CÒN {so_ngay_con_lai} NGÀY)"
 
             chi_dao = item.get("y_kien_chi_dao", "-")
             dong_chi_dao = f"\n   Chỉ đạo: {chi_dao}" if chi_dao and chi_dao != "-" else ""
@@ -652,14 +642,21 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
             ))
 
     if not ds_bao_do:
-        print("-> [Zalo Bot] Không có văn bản nào có hạn dưới 2 ngày.")
+        print("-> [Zalo Bot] Không có văn bản nào thuộc diện báo đỏ (<= 2 ngày hoặc quá hạn).")
         return
 
     ds_bao_do.sort(key=lambda x: x[0])
     cac_muc = [x[1] for x in ds_bao_do]
 
-    url = ZALO_API_URL_TEMPLATE.format(token=ZALO_BOT_TOKEN)
-    tieu_de = f"⚠️ CẢNH BÁO VĂN BẢN GẤP (< 2 NGÀY) - {hom_nay.strftime('%d/%m/%Y')}\nTổng số: {len(cac_muc)} văn bản\n====================\n"
+    base_url = ZALO_API_URL_TEMPLATE.format(token=ZALO_BOT_TOKEN)
+    if "bot-api.zapps.me" in base_url and "bot-api.zaloplatforms.com" not in base_url:
+        base_url = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}/sendMessage"
+
+    tieu_de = (
+        f"🚨 CẢNH BÁO VĂN BẢN BÁO ĐỎ (<= 2 NGÀY / QUÁ HẠN) - {hom_nay.strftime('%d/%m/%Y')}\n"
+        f"Tổng số: {len(cac_muc)} văn bản\n"
+        "====================\n"
+    )
 
     goi_tin = []
     doan_hien_tai = tieu_de
@@ -678,7 +675,7 @@ def gui_canh_bao_zalo_bot(danh_sach_ket_qua):
                 "chat_id": ZALO_CHAT_ID,
                 "text": noi_dung
             }
-            resp = requests.post(url, json=payload, timeout=20)
+            resp = requests.post(base_url, json=payload, timeout=20)
             print(f"-> [Zalo Bot] Gửi phần {idx}/{len(goi_tin)} | HTTP {resp.status_code}: {resp.text}")
     except Exception as e:
         print(f"[!] Lỗi gửi thông báo qua Zalo Bot: {e}")
@@ -765,7 +762,7 @@ def main():
         print("\n5. Đang đồng bộ dữ liệu lên Google Sheets & Google Drive...")
         day_du_lieu_len_google_sheets(danh_sach_ket_qua)
 
-        print("\n6. Đang kiểm tra văn bản hạn < 2 ngày để gửi cảnh báo Zalo Bot...")
+        print("\n6. Đang kiểm tra văn bản báo đỏ (<= 2 ngày hoặc quá hạn) để gửi cảnh báo Zalo Bot...")
         gui_canh_bao_zalo_bot(danh_sach_ket_qua)
 
         print("\n=== HOÀN TẤT ĐỒNG BỘ TOÀN BỘ! ===")
